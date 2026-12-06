@@ -17,6 +17,8 @@ pub mod analysis;
 pub mod commands;
 mod usb_import;
 pub mod cues;
+mod drop_cues;
+mod zip_import;
 pub mod details;
 pub mod grid;
 mod key_tag;
@@ -53,6 +55,7 @@ pub mod state;
 mod test_port;
 mod elevated_update;
 mod update;
+mod render_set;
 
 pub use error::{AppError, AppResult, ErrorKind};
 
@@ -649,6 +652,10 @@ pub fn run() {
             commands::remove_tracks_from_playlist,
             commands::export_playlist_file,
             commands::export_loop_wav,
+            render_set::render_set,
+            render_set::cancel_render,
+            render_set::planner_play,
+            render_set::planner_stop,
             commands::import_xml,
             commands::import_itunes,
             commands::itunes_default_library,
@@ -681,6 +688,9 @@ pub fn run() {
             cues::set_cue_colour,
             cues::set_cue_comment,
             cues::delete_cue,
+            drop_cues::reset_track_cues,
+            drop_cues::reset_track_analysis,
+            drop_cues::redetect_drop_cues,
             cues::convert_memory_cues_to_hot,
             commands::filter_values,
             device_settings::device_settings,

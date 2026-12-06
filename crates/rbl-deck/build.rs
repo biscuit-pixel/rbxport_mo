@@ -25,7 +25,10 @@ fn build() {
         .file("vendor/rubberband/single/RubberBandSingle.cpp")
         // Upstream's own warnings are upstream's business, and there are a
         // lot of them; ours are still on for our code.
-        .warnings(false);
+        .warnings(false)
+        // Optimised even in a debug build: unoptimised R3 cannot keep up with
+        // four stretching voices in real time, which SET PLANNER's playback asks of it.
+        .opt_level(2);
 
     match std::env::var("CARGO_CFG_TARGET_OS").as_deref() {
         Ok("windows") => {

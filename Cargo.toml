@@ -58,6 +58,10 @@ strip = "symbols"
 # SQLCipher, symphonia and the DSP crates are unusable in a debug build otherwise.
 opt-level = 2
 
+[profile.dev.package.rbl-deck]
+# The mix SET PLANNER plays live runs here; unoptimised it underruns.
+opt-level = 2
+
 [profile.perf]
 inherits = "release"
 debug = 1

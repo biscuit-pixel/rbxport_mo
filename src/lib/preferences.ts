@@ -15,8 +15,19 @@ import { KEY_PRESETS, type KeyPreset } from "./keyPresets";
 import type { KeyChord } from "./shortcuts";
 import { toCamelot, type TrafficLightReach } from "./camelot";
 import type {
-  KeyDisplay, MenuSlot, OverviewWaveform, WaveformColor, WaveformPosition,
+  DropCueOptions, KeyDisplay, MenuSlot, OverviewWaveform, WaveformColor, WaveformPosition,
 } from "@/ipc/types";
+
+/** The drop pass's settings as the shell defaults them. */
+export const DEFAULT_DROP_OPTIONS: DropCueOptions = {
+  sensitivity: "normal", memoryEveryBars: 16, cuesBefore: 2, beforeSpacingBars: 16, hotCues: 4, memoryOnDrops: true,
+};
+
+/** How many bars apart the memory cues can be set. */
+export const MEMORY_EVERY_BARS = [0, 4, 8, 16, 32] as const;
+/** How many cues can go ahead of a drop, and how many bars apart they sit. */
+export const CUES_BEFORE = [0, 1, 2, 3, 4] as const;
+export const BEFORE_SPACING_BARS = [4, 8, 16] as const;
 
 /** BEAT SYNC matches the tempo and the bar; BPM SYNC the tempo alone. */
 export type SyncType = "beat" | "bpm";
@@ -118,6 +129,8 @@ export interface ViewPreferences {
   keyDisplay: KeyDisplay;
   /** How the browser's Key column is ordered. */
   keySort: "alphabetical" | "musical";
+  /** SET PLANNER's keys: as `keyDisplay`, or a format of its own. */
+  plannerKeyDisplay: PlannerKeyDisplay;
   /** Full/Preview Waveform: the deck's overview, single-sided or mirrored. */
   overviewWaveform: OverviewWaveform;
   /** Media Browser › Explorer: the folders on disk in the tree. */
@@ -193,6 +206,10 @@ export interface AnalysisPreferences {
   auto: boolean;
   /** Add a memory cue on the first beat; also the Analysis Setting default. */
   firstBeatCue: boolean;
+  /** Hot cue each drop (A to D) and add memory cues every 16 bars; also the Analysis Setting default. */
+  dropCues: boolean;
+  /** How the drop pass finds drops and which cues it sets. */
+  dropOptions?: DropCueOptions | undefined;
   /** The tempo range automatic analysis searches; also the Analysis Setting default. */
   bpmRange: BpmRange;
   /**
@@ -345,6 +362,7 @@ export const DEFAULT_PREFERENCES: Preferences = {
     browseLineSpace: BROWSE_SCALE_DEFAULT,
     keyDisplay: "classic",
     keySort: "alphabetical",
+    plannerKeyDisplay: "alphanumeric",
     overviewWaveform: "half",
     explorer: true,
     previewCueMarkers: true,
@@ -373,6 +391,8 @@ export const DEFAULT_PREFERENCES: Preferences = {
     concurrentTracks: SLOTS,
     auto: false,
     firstBeatCue: false,
+    dropCues: false,
+    dropOptions: DEFAULT_DROP_OPTIONS,
     bpmRange: "70-180",
     writeKeyTag: false,
   },
@@ -414,6 +434,14 @@ export const DEFAULT_PREFERENCES: Preferences = {
   },
 };
 
+/** SET PLANNER's key format: the library's, or one of its own. */
+export type PlannerKeyDisplay = "library" | KeyDisplay;
+
+/** The format SET PLANNER shows keys in. */
+export function plannerKeyFormat(view: { keyDisplay: KeyDisplay; plannerKeyDisplay: PlannerKeyDisplay }): KeyDisplay {
+  return view.plannerKeyDisplay === "library" ? view.keyDisplay : view.plannerKeyDisplay;
+}
+
 /** `Ebm` as the library stores it, or `2A` when the window says Alphanumeric. */
 export function formatKey(key: string, display: KeyDisplay): string {
   if (display !== "alphanumeric" || key === "") return key;
@@ -437,6 +465,21 @@ function chords(value: unknown): Record<string, KeyChord> {
     out[id] = kept;
   }
   return out;
+}
+
+function sanitiseDropOptions(value: unknown): DropCueOptions {
+  const o = (typeof value === "object" && value !== null ? value : {}) as Record<string, unknown>;
+  const d = DEFAULT_DROP_OPTIONS;
+  const whole = (v: unknown, min: number, max: number, fallback: number) =>
+    typeof v === "number" && Number.isInteger(v) && v >= min && v <= max ? v : fallback;
+  return {
+    sensitivity: oneOf(o.sensitivity, ["low", "normal", "high"] as const, d.sensitivity),
+    memoryEveryBars: whole(o.memoryEveryBars, 0, 128, d.memoryEveryBars),
+    cuesBefore: whole(o.cuesBefore, 0, 4, d.cuesBefore),
+    beforeSpacingBars: whole(o.beforeSpacingBars, 1, 64, d.beforeSpacingBars),
+    hotCues: whole(o.hotCues, 1, 8, d.hotCues),
+    memoryOnDrops: bool(o.memoryOnDrops, d.memoryOnDrops),
+  };
 }
 
 function bool(value: unknown, fallback: boolean): boolean {
@@ -525,6 +568,7 @@ export function sanitisePreferences(value: unknown): Preferences {
         ["alphabetical", "musical"] as const,
         view.keyDisplay === "alphanumeric" ? "musical" : d.view.keySort,
       ),
+      plannerKeyDisplay: oneOf(view.plannerKeyDisplay, ["library", "classic", "alphanumeric"] as const, d.view.plannerKeyDisplay),
       overviewWaveform: oneOf(view.overviewWaveform, OVERVIEWS, d.view.overviewWaveform),
       explorer: bool(view.explorer, d.view.explorer),
       previewCueMarkers: bool(view.previewCueMarkers, d.view.previewCueMarkers),
@@ -551,6 +595,8 @@ export function sanitisePreferences(value: unknown): Preferences {
       concurrentTracks: oneOfNumber(analysis.concurrentTracks, ANALYSIS_SLOTS, SLOTS),
       auto: bool(analysis.auto, d.analysis.auto),
       firstBeatCue: bool(analysis.firstBeatCue, d.analysis.firstBeatCue),
+      dropCues: bool(analysis.dropCues, d.analysis.dropCues),
+      dropOptions: sanitiseDropOptions(analysis.dropOptions),
       bpmRange: oneOf(analysis.bpmRange, BPM_RANGES, d.analysis.bpmRange),
       writeKeyTag: bool(analysis.writeKeyTag, d.analysis.writeKeyTag),
     },

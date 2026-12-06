@@ -27,7 +27,7 @@ afterEach(() => {
 async function pressOk(props: { auto?: boolean; initialFirstBeatCue: boolean }): Promise<AnalysisChoice | undefined> {
   let chosen: AnalysisChoice | undefined;
   await act(async () => {
-    root.render(<AnalysisDialog count={1} initialMode="rbxport" initialBpmRange="70-180" {...props}
+    root.render(<AnalysisDialog count={1} initialMode="rbxport" initialBpmRange="70-180" initialDropCues={false} {...props}
       onConfirm={settings => { chosen = settings; }} onCancel={() => {}} />);
     await Promise.resolve();
   });
@@ -55,7 +55,7 @@ it("follows the switch at the launch Auto Analysis prompt", async () => {
 
 it("explains the chosen analysis mode (#125)", async () => {
   await act(async () => {
-    root.render(<AnalysisDialog count={1} initialMode="rekordbox" initialBpmRange="70-180" initialFirstBeatCue={false}
+    root.render(<AnalysisDialog count={1} initialMode="rekordbox" initialBpmRange="70-180" initialFirstBeatCue={false} initialDropCues={false}
       onConfirm={() => {}} onCancel={() => {}} />);
     await Promise.resolve();
   });

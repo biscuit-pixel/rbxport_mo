@@ -1,4 +1,4 @@
-.panel { border: 1px solid var(--c-raised); border-radius: 4px; padding: 16px; }
+.panel { border: 1px solid var(--c-raised); border-radius: 0; padding: 16px; }
 .header, .readout { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .header label { margin: 0; }
 .status { display: inline-flex; align-items: center; gap: 6px; color: var(--c-text-dim); font-size: var(--f-size-sm); }

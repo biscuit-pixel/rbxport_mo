@@ -20,7 +20,7 @@
   max-width: calc(100vw - 32px);
   max-height: calc(100vh - 32px);
   overflow: hidden;
-  border-radius: 10px;
+  border-radius: 0;
   background: var(--c-black);
   color: var(--c-icon-on);
   font-size: var(--f-size-pref-label);
@@ -106,7 +106,7 @@
 .columnNote { margin: 3px 0 0; color: var(--c-text-dim); font-size: var(--f-size-pref-small); }
 .textButton { border: 0; background: none; padding: 4px 0; color: var(--c-accent); font: inherit; font-size: var(--f-size-pref-small); cursor: pointer; }
 .textButton:disabled { color: var(--c-device-disabled); cursor: default; }
-.search { display: flex; align-items: center; gap: 8px; margin: 0 12px 8px; padding: 5px 6px; border: 1px solid var(--c-raised); border-radius: 2px; color: var(--c-text-dim); background: var(--c-top); }
+.search { display: flex; align-items: center; gap: 8px; margin: 0 12px 8px; padding: 5px 6px; border: 1px solid var(--c-raised); border-radius: 0; color: var(--c-text-dim); background: var(--c-top); }
 .search:focus-within { border-color: var(--c-accent); }
 .search input { width: 100%; min-width: 0; padding: 0; border: 0; outline: none; background: transparent; color: var(--c-text); font: inherit; font-size: var(--f-size-pref-small); }
 .search input::-webkit-search-cancel-button { display: none; }
@@ -131,7 +131,7 @@
 .row[aria-selected="true"] { background: var(--c-raised); }
 .rowSelection { display: flex; align-items: center; gap: 8px; flex: 1; min-width: 0; align-self: stretch; cursor: pointer; }
 .rowSelection:has(input:disabled) { cursor: default; }
-.ejectButton { display: grid; place-items: center; flex: none; width: 26px; height: 26px; padding: 6px; border: 0; border-radius: 3px; background: none; color: var(--c-text-dim); cursor: pointer; }
+.ejectButton { display: grid; place-items: center; flex: none; width: 26px; height: 26px; padding: 6px; border: 0; border-radius: 0; background: none; color: var(--c-text-dim); cursor: pointer; }
 .ejectButton svg { width: 12px; height: 14px; }
 .ejectButton:hover:not(:disabled) { background: var(--c-raised); color: var(--c-text); }
 .ejectButton:disabled { opacity: .4; cursor: default; }
@@ -226,7 +226,7 @@
   height: var(--s-pref-button-h);
   padding: 0 14px;
   border: 1px solid var(--c-pref-select);
-  border-radius: 3px;
+  border-radius: 0;
   background: var(--c-pref-select);
   color: var(--c-icon-on);
   font: inherit;
@@ -262,7 +262,7 @@
   height: var(--s-pref-button-h);
   padding: 0 14px;
   border: 1px solid var(--c-pref-button-border);
-  border-radius: 2px;
+  border-radius: 0;
   background: linear-gradient(var(--c-pref-button-top), var(--c-pref-button-bottom));
   color: var(--c-icon-on);
   font: inherit;
@@ -314,14 +314,14 @@
 .middle .actionPreferences { flex: none; padding: 0 6px; }
 .storage { margin: 2px 12px 8px 30px; }
 .storage .capacity { margin: 0 0 6px; }
-.spaceBar { height: 8px; overflow: hidden; border: 1px solid var(--c-pref-control-off); border-radius: 3px; background: transparent; }
+.spaceBar { height: 8px; overflow: hidden; border: 1px solid var(--c-pref-control-off); border-radius: 0; background: transparent; }
 .spaceBar { display: flex; }
 .spaceBar > span { display: block; height: 100%; flex: none; background: var(--c-accent); }
 .spaceBar > .pending { background: var(--c-sync-pending); }
 .spaceBar > .pending[data-over] { background: var(--c-error); }
 .storageLabels { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px 8px; margin-top: 6px; color: var(--c-text-dim); font-size: var(--f-size-pref-small); font-variant-numeric: tabular-nums; }
 .storageLabels span:first-child { display: flex; align-items: center; gap: 5px; }
-.storageLabels i { width: 7px; height: 7px; border-radius: 1px; background: var(--c-accent); }
+.storageLabels i { width: 7px; height: 7px; border-radius: 0; background: var(--c-accent); }
 .storageLabels .pendingLabel { display: flex; align-items: center; gap: 5px; }
 .storageLabels .pendingLabel i { background: var(--c-sync-pending); }
 .storageLabels .pendingLabel[data-over] { color: var(--c-error); }
@@ -349,7 +349,7 @@
   gap: 4px 12px;
   margin-top: 7px;
   padding: 6px 8px;
-  border-radius: 3px;
+  border-radius: 0;
   background: color-mix(in srgb, var(--c-raised) 45%, transparent);
   color: var(--c-text-dim);
   font-size: var(--f-size-xs);

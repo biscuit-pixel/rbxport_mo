@@ -57,7 +57,7 @@ describe("prioritise", () => {
   it("moves a waiting track up and keeps the settings it was queued with", () => {
     const queued = enqueue(emptyQueue, [
       { id: "a", title: "A" },
-      { id: "d", title: "D", analysis: { mode: "rekordbox", bpmGrid: true, key: false, highPrecision: true, minBpm: 70, maxBpm: 180, firstBeatCue: false } },
+      { id: "d", title: "D", analysis: { mode: "rekordbox", bpmGrid: true, key: false, highPrecision: true, minBpm: 70, maxBpm: 180, firstBeatCue: false, dropCues: false } },
     ]);
     const q = prioritise(queued, loaded);
     expect(q.pending.map((i) => i.id)).toEqual(["d", "a"]);

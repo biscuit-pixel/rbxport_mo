@@ -38,7 +38,7 @@ const BACKOFF_SECONDS: [f64; 2] = [2.0, 10.0];
 /// A quality that is inaudible on a monitoring path and cheap enough to run on
 /// two decks at once. `[ASSUME]` — 128 taps at a 0.95 cutoff; revisit only if
 /// a resampled track is ever measurably worse than the file.
-fn sinc_parameters() -> SincInterpolationParameters {
+pub(crate) fn sinc_parameters() -> SincInterpolationParameters {
     SincInterpolationParameters {
         sinc_len: 128,
         f_cutoff: 0.95,

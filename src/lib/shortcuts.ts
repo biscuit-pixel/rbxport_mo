@@ -67,6 +67,9 @@ export type Action =
   // the one before and after the playhead, X deletes the one it is on, and
   // A to ; call the first ten by number.
   | "memoryCue"
+  // Tag Drop: a hot cue on the downbeat nearest the playhead, in the next free
+  // pad. This fork's own, for when the drop detector missed one.
+  | "tagDrop"
   | "previousMemoryCue"
   | "nextMemoryCue"
   | "deleteMemoryCue"
@@ -524,6 +527,7 @@ const PLAYER_A: readonly Omit<Binding, "id" | "group" | "deck">[] = [
   { label: "Quantize", chord: { key: "q" }, action: "quantize", command: "301c" },
   { label: "Cue", chord: { key: "c" }, action: "cue", command: "3007" },
   { label: "Memory Cue", chord: { key: "m" }, action: "memoryCue", command: "3024" },
+  { label: "Tag Drop", chord: { key: "F8" }, action: "tagDrop", pane: "Player A" },
   { label: "Loop In", chord: { key: "i" }, action: "loopIn", command: "300a" },
   { label: "Loop Out", chord: { key: "o" }, action: "loopOut", command: "300b" },
   { label: "Exit/Reloop", chord: { key: "r" }, action: "reloop", command: "300c" },
@@ -582,6 +586,7 @@ function playerB(row: Omit<Binding, "id" | "group" | "deck">): Binding {
     chord: { ...row.chord, shiftKey: true },
   };
   if (row.command !== undefined) shifted.command = row.command.replace(/^30/, "31");
+  if (row.pane !== undefined) shifted.pane = "Player B";
   return shifted;
 }
 
@@ -742,6 +747,25 @@ export function describeChord(chord: KeyChord, platform: Platform): string {
   const name = KEY_NAMES[chord.key] ?? (chord.key.length === 1 ? chord.key.toUpperCase() : chord.key);
   parts.push(name);
   return parts.join(" + ");
+}
+
+/**
+ * A chord as a small keycap shows it: `SPACE`, `M`, `⇧ SPACE`, `CTRL G`. The
+ * key the person set in the Keyboard pane, else the binding's own; `null`
+ * where the action has no key on that deck.
+ */
+export function keyHint(action: Action, deck: "a" | "b", platform: Platform, overrides: KeyOverrides = {}): string | null {
+  const binding = BINDINGS.find((b) => b.action === action && b.deck === deck && b.alias !== true);
+  if (!binding) return null;
+  const chord = overrides[binding.id] ?? binding.chord;
+  if (chord.key === "") return null;
+  const parts: string[] = [];
+  if (chord.ctrlKey || chord.metaKey) parts.push(platform.mac ? "⌘" : "CTRL");
+  if (chord.altKey) parts.push(platform.mac ? "⌥" : "ALT");
+  if (chord.shiftKey) parts.push("⇧");
+  const names: Record<string, string> = { " ": "SPACE", ArrowLeft: "←", ArrowRight: "→", ArrowUp: "↑", ArrowDown: "↓", Enter: "↵", Escape: "ESC" };
+  parts.push(names[chord.key] ?? (chord.key.length === 1 ? chord.key.toUpperCase() : chord.key));
+  return parts.join(" ");
 }
 
 /** The running platform, read once. */

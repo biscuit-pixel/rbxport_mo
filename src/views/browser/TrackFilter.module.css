@@ -39,7 +39,7 @@
   height: var(--s-filter-check);
   padding: 0;
   border: 1px solid var(--c-outline);
-  border-radius: 2px;
+  border-radius: 0;
   background: var(--c-black);
   display: flex;
   align-items: center;
@@ -151,7 +151,7 @@
 .list::-webkit-scrollbar-thumb {
   background: var(--c-raised);
   border: 1px solid var(--c-black);
-  border-radius: 2px;
+  border-radius: 0;
 }
 
 .row {
@@ -228,7 +228,7 @@
   line-height: calc(var(--s-filter-row-h) - 2px);
   margin: 0 1px 2px 0;
   padding-left: 12px;
-  border-radius: 2px;
+  border-radius: 0;
   background: var(--c-filter-chip);
   color: var(--c-filter-chip-text);
   font-size: var(--f-size-ui);
@@ -247,7 +247,7 @@
   height: var(--s-filter-rst-h);
   padding: 0;
   border: 0;
-  border-radius: 2px;
+  border-radius: 0;
   background: var(--c-raised);
   color: var(--c-filter-label);
   font-size: var(--f-size-xs);

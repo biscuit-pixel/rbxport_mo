@@ -7,7 +7,7 @@ const KEY = "rbxport.analysisChoice";
  * not one: it lives in Preferences only, so it is neither remembered here
  * nor restored from an entry an older version saved with it (#343).
  */
-export type RememberedAnalysisChoice = Omit<AnalysisChoice, "firstBeatCue">;
+export type RememberedAnalysisChoice = Omit<AnalysisChoice, "firstBeatCue" | "dropCues" | "dropOptions">;
 
 /** What the Analysis Setting window was last confirmed with, if anything. */
 export function lastAnalysisChoice(): Partial<RememberedAnalysisChoice> {
@@ -31,7 +31,7 @@ export function lastAnalysisChoice(): Partial<RememberedAnalysisChoice> {
 }
 
 export function rememberAnalysisChoice(choice: AnalysisChoice): void {
-  const { firstBeatCue: _preference, ...remembered } = choice;
+  const { firstBeatCue: _preference, dropCues: _dropPreference, dropOptions: _dropOptions, ...remembered } = choice;
   try {
     localStorage.setItem(KEY, JSON.stringify(remembered));
   } catch {

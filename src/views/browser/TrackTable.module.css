@@ -32,6 +32,28 @@
 
 .title { margin-right: auto; font-size: var(--f-size-ui); color: var(--c-text); }
 
+/* Analyse / re-analyse the list: a key. The outline draws itself round the
+   label on hover, the way the møušn keys do, and a press sinks it 2px. */
+.analyseButton {
+  position: relative;
+  flex: none;
+  height: 20px;
+  padding: 0 12px;
+  border: 1px solid var(--c-outline);
+  background: transparent;
+  color: var(--c-text);
+  font-family: var(--f-mono);
+  font-size: 10px;
+  letter-spacing: .12em;
+  text-transform: uppercase;
+  cursor: pointer;
+  clip-path: polygon(0 0, calc(100% - 7px) 0, 100% 7px, 100% 100%, 7px 100%, 0 calc(100% - 7px));
+  transition: border-color .4s ease, color .4s ease, background-color .4s ease, translate .15s var(--ms-spring, ease);
+}
+.analyseButton:hover:not(:disabled) { border-color: var(--ms-signal-hot, var(--c-accent)); color: var(--ms-signal-hot, var(--c-accent)); background: rgb(232 7 0 / 8%); }
+.analyseButton:active:not(:disabled) { translate: 0 2px; }
+.analyseButton:disabled { opacity: .35; cursor: default; }
+
 /* The Track Filter button: an outlined square that goes blue when the bar is
    showing, the glyph white either way. The controls sit together to the
    right of the title, immediately before the search box. */
@@ -112,7 +134,7 @@
   height: var(--s-filter-toggle);
   padding: 0;
   border: 1px solid var(--c-outline);
-  border-radius: 2px;
+  border-radius: 0;
   background: none;
   display: flex;
   align-items: center;
@@ -272,6 +294,54 @@
   will-change: transform;
 }
 .row[data-even] { background: var(--c-panel); }
+
+/* A track in the analysis queue. Being analysed: a beam runs along the foot
+   of the row and a signal tick marks its edge. Waiting: a dotted line, as the
+   system draws what has not happened yet. Both go as light goes, not at once. */
+.row[data-analysing]::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 2px;
+  pointer-events: none;
+}
+.row[data-analysing="running"] { box-shadow: inset 2px 0 0 var(--ms-signal, var(--c-accent)); }
+.row[data-analysing="running"]::before {
+  background: linear-gradient(90deg, transparent 0, var(--ms-signal-hot, var(--c-accent)) 50%, transparent 100%) 0 0 / 35% 100% no-repeat;
+  animation: ms-beam 1.2s linear infinite;
+}
+.row[data-analysing="waiting"]::before {
+  background: repeating-linear-gradient(90deg, var(--c-outline) 0 3px, transparent 3px 7px);
+  opacity: .8;
+}
+@keyframes ms-beam { from { background-position: -40% 0; } to { background-position: 140% 0; } }
+
+/* The batch's progress, beside the Analyse key. */
+.analyseProgress {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+  font-family: var(--f-mono);
+  font-size: 10px;
+  letter-spacing: .08em;
+  color: var(--c-text-dim);
+}
+.analyseProgressBar {
+  position: relative;
+  width: 72px;
+  height: 2px;
+  background: repeating-linear-gradient(90deg, var(--c-outline) 0 3px, transparent 3px 6px);
+}
+.analyseProgressBar > span {
+  display: block;
+  height: 100%;
+  background: var(--ms-signal, var(--c-accent));
+  box-shadow: 0 0 8px rgb(232 7 0 / 80%);
+  transition: width .5s var(--ms-beam-ease, ease);
+}
 .row[data-selected] { background: var(--c-select); }
 .row:hover:not([data-selected]) { background: var(--c-button); }
 
@@ -454,7 +524,7 @@
   vertical-align: middle;
   width: 60%;
   height: 9px;
-  border-radius: 3px;
+  border-radius: 0;
   background: var(--c-raised);
 }
 

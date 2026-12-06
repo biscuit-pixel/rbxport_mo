@@ -6,18 +6,20 @@
  * and what changes is how many decks sit above it and how much of a deck each
  * of those shows.
  */
-export type PlayerLayout = "one" | "two" | "simple" | "browser";
+export type PlayerLayout = "one" | "two" | "simple" | "browser" | "planner";
 
 export const LAYOUTS: readonly { id: PlayerLayout; label: string }[] = [
   { id: "one", label: "1 PLAYER" },
   { id: "two", label: "2 PLAYER" },
   { id: "simple", label: "SIMPLE PLAYER" },
   { id: "browser", label: "FULL BROWSER" },
+  // This fork's own: four deck lanes to plan a set on.
+  { id: "planner", label: "SET PLANNER" },
 ];
 
 /** How many decks a layout draws. */
 export function deckCount(layout: PlayerLayout): number {
-  if (layout === "browser") return 0;
+  if (layout === "browser" || layout === "planner") return 0;
   if (layout === "two") return 2;
   return 1;
 }

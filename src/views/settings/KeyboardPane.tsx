@@ -29,6 +29,7 @@ import { KEYMAP, KEYMAP_GROUPS, keyForPlatform, type KeymapGroup } from "@/lib/k
 import {
   BINDINGS, chordFromEvent, describeChord, detectPlatform, sameChord, type KeyChord, type KeyOverrides,
 } from "@/lib/shortcuts";
+import { PLANNER_CONTROLS, setPlannerTipsSeen } from "@/lib/setPlanControls";
 import { usePreferencesContext } from "@/store/usePreferences";
 import styles from "./Preferences.module.css";
 import { Button } from "./controls";
@@ -240,7 +241,40 @@ export function KeyboardPane() {
             </div>
           );
         })}
+        <PlannerControlsGroup />
       </div>
     </section>
+  );
+}
+
+/**
+ * This fork's own group: the SET PLANNER's mouse controls. They are fixed,
+ * so they are listed rather than bound; the planner's first-run tips can be
+ * brought back from here.
+ */
+function PlannerControlsGroup() {
+  const [shown, setShown] = useState(true);
+  const [reset, setReset] = useState(false);
+  return (
+    <div>
+      <button type="button" className={styles.keyGroup} aria-expanded={shown} onClick={() => setShown((v) => !v)}>
+        <TwistyIcon />
+        Set Planner
+      </button>
+      {shown ? (
+        <>
+          {PLANNER_CONTROLS.map((c) => (
+            <div key={c.keys} className={styles.keyRow}>
+              <span className={styles.keyName}>{c.action}</span>
+              <span className={styles.keyBadge}>{c.keys}</span>
+            </div>
+          ))}
+          <div className={styles.keyRow}>
+            <span className={styles.keyName}>{reset ? "The tips show the next time SET PLANNER opens." : "First-run tips"}</span>
+            <Button onClick={() => { setPlannerTipsSeen(false); setReset(true); }} disabled={reset}>Show again</Button>
+          </div>
+        </>
+      ) : null}
+    </div>
   );
 }

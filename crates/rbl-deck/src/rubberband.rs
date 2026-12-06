@@ -53,6 +53,8 @@ mod ffi {
             final_: i32,
         );
         pub fn rubberband_available(state: RubberBandState) -> i32;
+        pub fn rubberband_get_preferred_start_pad(state: RubberBandState) -> u32;
+        pub fn rubberband_get_start_delay(state: RubberBandState) -> u32;
         pub fn rubberband_retrieve(
             state: RubberBandState,
             output: *const *mut f32,
@@ -131,6 +133,26 @@ impl RubberBand {
         // both halves are that long.
         unsafe { ffi::rubberband_process(self.state, planes.as_ptr(), frames as u32, 0) };
         frames
+    }
+}
+
+impl RubberBand {
+    /// Silence to feed before the first real frame, so the first frame comes
+    /// out whole rather than faded in by the analysis window. Read after the
+    /// ratio and pitch are set: it depends on them.
+    #[must_use]
+    pub fn start_pad(&self) -> usize {
+        // SAFETY: a live state; the call only reads.
+        unsafe { ffi::rubberband_get_preferred_start_pad(self.state) as usize }
+    }
+
+    /// Output frames to throw away, after feeding `start_pad` of silence,
+    /// before the output lines up with the input's first frame. What makes an
+    /// offline render sample-accurate: a beat goes in and comes out on time.
+    #[must_use]
+    pub fn start_delay(&self) -> usize {
+        // SAFETY: a live state; the call only reads.
+        unsafe { ffi::rubberband_get_start_delay(self.state) as usize }
     }
 }
 

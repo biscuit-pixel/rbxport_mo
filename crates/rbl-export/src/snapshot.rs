@@ -775,12 +775,34 @@ fn check_database_changes(
     }
     // A deletion on the device is also an edit; don't silently resurrect it.
     if let Some(baseline) = baseline {
-        if baseline.tracks.iter().any(|t| {
-            !current_ids.contains(&t.id) && targets.contains_key(&t.id)
-        }) || baseline.playlists.iter().any(|p| {
-            !current_playlist_ids.contains(&p.id) && target_playlists.contains_key(&p.id)
-        }) {
-            return Err(ExportError::Conflict(format!("{label} contains device-side deletions. Reconcile them before syncing.")));
+        let gone_tracks: Vec<&str> = baseline.tracks.iter()
+            .filter(|t| !current_ids.contains(&t.id) && targets.contains_key(&t.id))
+            .map(|t| t.title.as_str())
+            .collect();
+        let gone_playlists: Vec<&str> = baseline.playlists.iter()
+            .filter(|p| !current_playlist_ids.contains(&p.id) && target_playlists.contains_key(&p.id))
+            .map(|p| p.name.as_str())
+            .collect();
+        if !gone_tracks.is_empty() || !gone_playlists.is_empty() {
+            // Name them, so the person can see which deletion this sync would undo.
+            let shown = |names: &[&str]| {
+                let mut list: Vec<String> = names.iter().take(4).map(|n| format!("'{n}'")).collect();
+                if names.len() > 4 {
+                    list.push(format!("and {} more", names.len() - 4));
+                }
+                list.join(", ")
+            };
+            let mut what = Vec::new();
+            if !gone_playlists.is_empty() {
+                what.push(format!("playlists {}", shown(&gone_playlists)));
+            }
+            if !gone_tracks.is_empty() {
+                what.push(format!("tracks {}", shown(&gone_tracks)));
+            }
+            return Err(ExportError::Conflict(format!(
+                "{label} contains device-side deletions ({}) that this sync would put back. Reconcile them before syncing.",
+                what.join("; ")
+            )));
         }
     }
     Ok(())

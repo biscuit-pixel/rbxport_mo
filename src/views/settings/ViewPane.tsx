@@ -210,6 +210,19 @@ export function ViewPane({ tab, onResetColumns, onResetLayout }: ViewPaneProps) 
           ]}
           onChange={(keySort) => set({ keySort })}
         />
+        <Separator />
+        <Sub>SET PLANNER keys</Sub>
+        <Radios
+          label="SET PLANNER keys"
+          nested
+          value={view.plannerKeyDisplay}
+          choices={[
+            { value: "alphanumeric", label: "Camelot — 8A, 11B" },
+            { value: "classic", label: "Classic — Am, A" },
+            { value: "library", label: "Same as above" },
+          ]}
+          onChange={(plannerKeyDisplay) => set({ plannerKeyDisplay })}
+        />
       </Section>
       <Section title="Waveform">
         <Sub>Full/Preview Waveform</Sub>

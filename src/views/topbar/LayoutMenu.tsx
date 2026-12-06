@@ -11,6 +11,7 @@ import { useEffect, useRef, useState } from "react";
 import {
   LayoutBrowserIcon,
   LayoutOneIcon,
+  LayoutPlannerIcon,
   LayoutSimpleIcon,
   LayoutTwoIcon,
   TickIcon,
@@ -23,6 +24,7 @@ const GLYPHS: Record<PlayerLayout, typeof LayoutOneIcon> = {
   two: LayoutTwoIcon,
   simple: LayoutSimpleIcon,
   browser: LayoutBrowserIcon,
+  planner: LayoutPlannerIcon,
 };
 
 export interface LayoutMenuProps {

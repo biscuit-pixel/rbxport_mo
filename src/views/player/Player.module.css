@@ -92,7 +92,7 @@
   width: var(--s-player-btn-w);
   height: var(--s-player-btn-h);
   border: 0;
-  border-radius: 2px;
+  border-radius: 0;
   background: var(--c-button);
   color: var(--c-icon-on);
   font-size: var(--f-size-xs);
@@ -109,7 +109,7 @@
   width: 56px;
   height: 26px;
   border: 0;
-  border-radius: 2px;
+  border-radius: 0;
   background: var(--c-button);
   color: var(--c-icon-on);
   font-size: var(--f-size-xs);
@@ -129,8 +129,33 @@
   background: currentColor;
 }
 
+/* A key hint: the key that does what the control does, as a small keycap.
+   In the corner of a round or square control, inline on a bar button. */
+.keycap {
+  display: inline-block;
+  margin-left: 5px;
+  padding: 0 4px;
+  border: 1px solid var(--c-outline);
+  background: var(--c-black);
+  color: var(--c-text-dim);
+  font-family: var(--f-mono);
+  font-size: 8px;
+  font-weight: 400;
+  letter-spacing: .08em;
+  line-height: 12px;
+  text-transform: uppercase;
+  pointer-events: none;
+}
+.keycap[data-corner] {
+  position: absolute;
+  right: -5px;
+  bottom: -5px;
+  margin: 0;
+}
+
 .cue,
 .play {
+  position: relative;
   width: var(--s-player-jog-w);
   height: var(--s-player-jog-w);
   border-radius: 50%;
@@ -609,7 +634,7 @@
   justify-content: center;
   gap: 6px;
   padding: 6px 5px;
-  border-radius: 4px;
+  border-radius: 0;
   background: var(--c-zoom-scrim);
 }
 .zoom button {
@@ -909,7 +934,7 @@
   align-items: center;
   justify-content: center;
   border: 0;
-  border-radius: 2px;
+  border-radius: 0;
   background: var(--c-deck-button);
   color: var(--c-icon-on);
   font-size: var(--f-size-xs);
@@ -920,11 +945,11 @@
 /* A button that cannot act sinks into the panel, its glyph and beat lines
    each a step dimmer, as the capture's undo and redo are. */
 .editButton:disabled { background: var(--c-pad-edit-off); color: var(--c-pad-edit-off-glyph); }
-.editButton:hover:not(:disabled) { background: #383838; color: #fff; }
+.editButton:hover:not(:disabled) { background: var(--c-raised); color: #fff; }
 /* On — the metronome clicking, the grid cut or locked — the icon goes blue
    on the button's own grey, as rekordbox's metronome does. */
 .editButton[aria-pressed="true"] { color: var(--c-pad-edit-on); }
-.editButton[aria-pressed="true"]:hover:not(:disabled) { color: #70b1ff; }
+.editButton[aria-pressed="true"]:hover:not(:disabled) { color: var(--ms-signal-hot); }
 /* Each icon is drawn in its button's box, so it fills the button. */
 .editIcon { width: 100%; height: 100%; }
 .editIcon :global(.dim) { fill: var(--c-pad-label); }
@@ -942,7 +967,7 @@
   border: 0;
   text-align: center;
   background: var(--c-pad-well);
-  border-radius: 2px;
+  border-radius: 0;
   color: var(--c-text);
   font-size: var(--f-size-sm);
   font-variant-numeric: tabular-nums;
@@ -952,10 +977,11 @@
 /* A pad is a dark well; a cue is a small bright square inside it, not a
    filled button. */
 .pad {
+  position: relative;
   width: var(--s-pad-cue-w);
   height: var(--s-pad-cue-h);
   border: 0;
-  border-radius: 2px;
+  border-radius: 0;
   background: var(--c-pad-well);
   display: flex;
   align-items: center;
@@ -971,18 +997,38 @@
   justify-content: center;
   width: var(--s-pad-cue-inner);
   height: var(--s-pad-cue-inner);
-  border-radius: 1px;
+  border-radius: 0;
   font-size: var(--f-size-ui);
   font-weight: 700;
   color: var(--c-pad-label);
 }
 .pad[data-set] .padInner { background: var(--cue-colour, var(--c-pad-set)); color: var(--c-black); }
-.pad:hover:not(:disabled) { background: #383838; }
+.pad:hover:not(:disabled) { background: var(--c-raised); }
 /* A pad and the ✕ that clears it. rekordbox shows the ✕ only while the
    pointer is over a set pad, 11pt square in its top right corner
    (`HotCuePad::resized` @0x10068ab20), drawn with skins/closeBtn.svg: an 8pt
    cross in (150,150,150). */
 .padSlot { position: relative; display: flex; flex: none; }
+.pad .keycap[data-corner] { right: auto; left: 1px; top: 1px; bottom: auto; }
+
+/* The drop tools: two keys beside the memory cluster. */
+.dropTools { display: flex; align-items: center; gap: 4px; margin-top: 4px; }
+.dropTool {
+  height: 18px;
+  padding: 0 8px;
+  border: 1px solid var(--c-outline);
+  background: transparent;
+  color: var(--c-text);
+  font-family: var(--f-mono);
+  font-size: 9px;
+  letter-spacing: .1em;
+  cursor: pointer;
+  clip-path: polygon(0 0, calc(100% - 6px) 0, 100% 6px, 100% 100%, 6px 100%, 0 calc(100% - 6px));
+  transition: border-color .4s ease, color .4s ease, background-color .4s ease, translate .15s var(--ms-spring, ease);
+}
+.dropTool:hover:not(:disabled) { border-color: var(--ms-signal-hot, var(--c-accent)); color: var(--ms-signal-hot, var(--c-accent)); background: rgb(232 7 0 / 8%); }
+.dropTool:active:not(:disabled) { translate: 0 2px; }
+.dropTool:disabled { opacity: .35; }
 .padDelete {
   position: absolute;
   top: 0;
@@ -1015,18 +1061,18 @@
   font: inherit;
   font-size: var(--f-size-xs);
   font-weight: 700;
-  border-radius: 2px;
+  border-radius: 0;
   padding: 0;
   cursor: default;
 }
 .memoryLabel:disabled { color: var(--c-icon-off); }
-.memoryLabel:hover:not(:disabled) { background: #383838; }
+.memoryLabel:hover:not(:disabled) { background: var(--c-raised); }
 
 .step {
   border: 0;
   width: 20px;
   height: 20px;
-  border-radius: 2px;
+  border-radius: 0;
   background: var(--c-deck-button);
   color: var(--c-text);
   font-size: var(--f-size-sm);
@@ -1034,7 +1080,7 @@
   padding: 0;
 }
 .step:disabled { color: var(--c-icon-off); }
-.step:hover:not(:disabled) { background: #383838; }
+.step:hover:not(:disabled) { background: var(--c-raised); }
 
 /* AU / MA and Q share a shape: on is the pad blue, off is the row colour with
    dim text. */
@@ -1042,7 +1088,7 @@
   width: 37px;
   height: 20px;
   border: 1px solid var(--c-outline);
-  border-radius: 2px;
+  border-radius: 0;
   background: #222;
   color: var(--c-text);
   font-size: var(--f-size-xs);
@@ -1053,8 +1099,8 @@
   align-self: center;
 }
 .chip[data-on] { border-color: var(--c-pad-active); background: var(--c-pad-active); color: var(--c-icon-on); }
-.chip:hover:not(:disabled) { background: #383838; border-color: #969696; color: #fff; }
-.chip[data-on]:hover:not(:disabled) { background: #4a82ed; border-color: #4a82ed; }
+.chip:hover:not(:disabled) { background: var(--c-raised); border-color: #969696; color: #fff; }
+.chip[data-on]:hover:not(:disabled) { background: var(--c-accent); border-color: var(--c-accent); }
 
 /* The beat count is the auto loop's button: a press loops that many beats
    from the head, and lit it is the loop that is playing. IN and RELOOP light
@@ -1076,13 +1122,13 @@ button.pageNumber:disabled { color: var(--c-icon-off); }
   text-align: center;
   background: var(--c-deck-button);
   color: var(--c-text);
-  border-radius: 2px;
+  border-radius: 0;
   font-size: var(--f-size-xs);
   font-weight: 700;
   padding: 0;
 }
-.pageNumber:hover:not(:disabled) { background: #383838; }
-.pageNumber[data-on]:hover:not(:disabled) { background: #4a82ed; }
+.pageNumber:hover:not(:disabled) { background: var(--c-raised); }
+.pageNumber[data-on]:hover:not(:disabled) { background: var(--c-accent); }
 
 .padMenu {
   border: 0;
@@ -1146,7 +1192,7 @@ button.pageNumber:disabled { color: var(--c-icon-off); }
   justify-content: center;
   width: var(--s-pad-cue-inner);
   height: var(--s-pad-cue-inner);
-  border-radius: 1px;
+  border-radius: 0;
   font-size: var(--f-size-sm);
   font-weight: 700;
   color: var(--c-pad-label);
@@ -1178,7 +1224,7 @@ button.pageNumber:disabled { color: var(--c-icon-off); }
    glyph. Same glyph, same place, and disabled it dims like the pad row's. */
 button.cueDelete {
   border: 0;
-  border-radius: 2px;
+  border-radius: 0;
   background: none;
   /* The padding is what the hover fills; the margin takes it back so the
      ✕ stays where the capture has it. */
@@ -1225,7 +1271,7 @@ button.cueDelete:disabled { color: var(--c-icon-off); }
 .sideTab {
   flex: 1;
   border: 1px solid var(--c-outline);
-  border-radius: 2px;
+  border-radius: 0;
   background: var(--c-panel);
   color: var(--c-text);
   font-size: var(--f-size-xs);

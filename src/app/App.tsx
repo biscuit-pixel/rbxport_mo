@@ -30,6 +30,7 @@ import type {
 import { TrackTable, type TrackDrag } from "@/views/browser/TrackTable";
 import { clearWaveformPreviewCache } from "@/views/browser/WaveformPreview";
 import { TreeView } from "@/views/tree/TreeView";
+import { SetPlanner } from "@/views/planner/SetPlanner";
 import { ConnectedTopBar } from "@/views/topbar/TopBar";
 import { StatusBar } from "@/views/statusbar/StatusBar";
 import { LinkDeckStrip } from "@/views/statusbar/LinkDeckStrip";
@@ -645,6 +646,7 @@ function AppBody() {
   // What is in flight out of the browser: a playlist takes the ids, a deck
   // takes the one row under the hand.
   const [draggedTracks, setDraggedTracks] = useState<TrackDrag | null>(null);
+  const takePlannerDrag = useCallback(() => setDraggedTracks(null), []);
   /**
    * The last thing the app has to say, and whether it went wrong.
    *
@@ -1324,6 +1326,13 @@ function AppBody() {
   }), [loadOnto]);
   // The tracks an analysis is drawing for a deck, so the deck shows the
   // waveform before the analysis is over.
+  // Every track the queue holds, for the row indicator in the list.
+  const analysingIds = useMemo(() => {
+    const held = new Map<string, "running" | "waiting">();
+    for (const item of analysis.state.pending) held.set(item.id, "waiting");
+    for (const item of analysis.state.running) held.set(item.id, "running");
+    return held;
+  }, [analysis.state]);
   const drawingIds = useMemo(
     () => new Set([...analysis.state.running, ...analysis.state.pending].filter((item) => item.drawing).map((item) => item.id)),
     [analysis.state],
@@ -1795,6 +1804,81 @@ function AppBody() {
     [write],
   );
 
+  // The fork's repair tools. Each asks first: a reset can't be undone here.
+  const resetCues = useCallback(
+    (ids: readonly string[], scope: "hot" | "memory" | "all") => {
+      if (ids.length === 0) return;
+      if (readOnly) {
+        refuse(refusal(advancedPrefs.protectLibrary));
+        return;
+      }
+      void (async () => {
+        const backend = await getBackend();
+        const count = `${ids.length} track${ids.length === 1 ? "" : "s"}`;
+        const what = scope === "hot" ? "hot cues" : scope === "memory" ? "memory cues" : "hot and memory cues";
+        if (!(await backend.confirm(`Remove the ${what} of ${count}? Loops count as cues. This can’t be undone.`))) return;
+        try {
+          const removed = await backend.edits.resetTrackCues(ids, scope);
+          report(removed === 0 ? "There was nothing to remove." : `Removed ${removed} cue${removed === 1 ? "" : "s"}.`);
+        } catch (e) {
+          refuse(e instanceof Error ? e.message : "The cues could not be removed.");
+        }
+      })();
+    },
+    [report, refuse, readOnly, advancedPrefs.protectLibrary],
+  );
+
+  const resetAnalysis = useCallback(
+    (ids: readonly string[]) => {
+      if (ids.length === 0) return;
+      if (readOnly) {
+        refuse(refusal(advancedPrefs.protectLibrary));
+        return;
+      }
+      void (async () => {
+        const backend = await getBackend();
+        const count = `${ids.length} track${ids.length === 1 ? "" : "s"}`;
+        if (!(await backend.confirm(`Clear the analysis of ${count}? The BPM, key, beat grid and waveform go; the cues stay. Analyse again to bring them back.`))) return;
+        try {
+          const cleared = await backend.edits.resetTrackAnalysis(ids);
+          await backend.reloadLibrary();
+          report(`Cleared the analysis of ${cleared} track${cleared === 1 ? "" : "s"}.`);
+        } catch (e) {
+          refuse(e instanceof Error ? e.message : "The analysis could not be cleared.");
+        }
+      })();
+    },
+    [report, refuse, readOnly, advancedPrefs.protectLibrary],
+  );
+
+  const detectDrops = useCallback(
+    (ids: readonly string[]) => {
+      if (ids.length === 0) return;
+      if (readOnly) {
+        refuse(refusal(advancedPrefs.protectLibrary));
+        return;
+      }
+      void (async () => {
+        const backend = await getBackend();
+        const count = `${ids.length} track${ids.length === 1 ? "" : "s"}`;
+        if (!(await backend.confirm(`Find the drops of ${count} again? Their hot and memory cues are replaced by the new ones.`))) return;
+        let hot = 0;
+        let memory = 0;
+        try {
+          for (const id of ids) {
+            const made = await backend.edits.redetectDropCues(id, analysisPrefs.dropOptions, true);
+            hot += made.hot;
+            memory += made.memory;
+          }
+          report(`Set ${hot} hot and ${memory} memory cue${memory === 1 ? "" : "s"}.`);
+        } catch (e) {
+          refuse(e instanceof Error ? e.message : "The drops could not be found.");
+        }
+      })();
+    },
+    [report, refuse, readOnly, advancedPrefs.protectLibrary, analysisPrefs.dropOptions],
+  );
+
   const convertMemoryCues = useCallback(
     (row: RowDto) => {
       void (async () => {
@@ -2122,6 +2206,22 @@ function AppBody() {
     }
     setAnalysisSelection(tracks.map(({ id, title }) => ({ id, title })));
   });
+  /**
+   * Import ZIP as Playlist…: asks for zip files and makes a playlist of each
+   * under `parent`, named after the zip and holding its sound files. The same
+   * as dropping the zips there.
+   */
+  const importZipTo = useCallback(
+    (parent: TreeNode) => {
+      void (async () => {
+        const backend = await getBackend();
+        const paths = await backend.pickZips(t("Choose ZIP files"));
+        if (paths.length > 0) importDroppedPathsTo(parent.id, paths);
+      })();
+    },
+    [t, importDroppedPathsTo],
+  );
+
   const analyseSelection = useEventCallback(() => analyseTracks(selectedTracks));
   const reportMainSelection = useCallback((tracks: { id: string; title: string }[]) => {
     setSelectedTracks(tracks);
@@ -3038,7 +3138,7 @@ function AppBody() {
         {/* What the app is costing, in the corner: its own component, so a
             reading does not re-render the window around it. */}
         <AppCost className={styles.cost} />
-        <span className={styles.appName}>rbxport</span>
+        <span className={styles.appName} aria-label="rbexport_mø">rbexport_m<span className="ms-slash-o" aria-hidden>ø</span></span>
       </div>
       <ConnectedTopBar
         clock={clock}
@@ -3046,6 +3146,14 @@ function AppBody() {
         layout={layout}
         onLayoutChange={setLayout}
       />
+      {layout === "planner" ? (
+        <SetPlanner
+          draggedTracks={draggedTracks}
+          onTakeDrag={takePlannerDrag}
+          readOnly={readOnly}
+          write={writeNow}
+        />
+      ) : null}
       {/* Full Browser draws no deck at all, and no gutter under one. */}
       {deckCount(layout) > 0 ? (
         <div
@@ -3180,6 +3288,7 @@ function AppBody() {
           onExportFile={exportPlaylistFile}
           onCreatePlaylist={createPlaylistIn}
           onCreateFolder={createFolderIn}
+          onImportZip={importZipTo}
           onDeleteNode={deleteNode}
           onRenameNode={renameNode}
           onMoveNode={readOnly ? undefined : moveNode}
@@ -3244,6 +3353,12 @@ function AppBody() {
           onRemoveFromHistory={removeFromHistory}
           onResetPlayCount={resetPlayCount}
           onConvertMemoryCues={convertMemoryCues}
+          onAnalyseList={analyseTracks}
+          analysing={analysingIds}
+          analysisProgress={analysis.running ? { completed: analysis.state.done + analysis.state.failed.length, total: analysis.total } : undefined}
+          onDetectDrops={detectDrops}
+          onResetCues={resetCues}
+          onResetAnalysis={resetAnalysis}
           onRemoveFromCollection={removeFromCollection}
           onAutoRelocate={autoRelocate}
           onRelocate={relocate}
@@ -3383,6 +3498,8 @@ function AppBody() {
         <AnalysisDialog count={analysisSelection.length} initialMode={analysisPrefs.mode}
           initialBpmRange={analysisPrefs.bpmRange}
           initialFirstBeatCue={analysisPrefs.firstBeatCue}
+          initialDropCues={analysisPrefs.dropCues}
+          initialDropOptions={analysisPrefs.dropOptions}
           onCancel={() => setAnalysisSelection(null)}
           onConfirm={settings => {
             if (readOnly) { refuse(ANALYSIS_REFUSED); return; }
@@ -3394,6 +3511,8 @@ function AppBody() {
         <AnalysisDialog auto count={autoAnalysis.tracks.length} initialMode={analysisPrefs.mode}
           initialBpmRange={analysisPrefs.bpmRange}
           initialFirstBeatCue={analysisPrefs.firstBeatCue}
+          initialDropCues={analysisPrefs.dropCues}
+          initialDropOptions={analysisPrefs.dropOptions}
           onCancel={() => setAutoAnalysis(null)}
           onConfirm={settings => void startAutoAnalysis(autoAnalysis, settings)} />
       ) : null}

@@ -1,0 +1,266 @@
+/* møušn — dark chassis, one red slash, cut corners, dotted type.
+ *
+ * A theme layer over tokens.css: it re-maps the shared colour variables and
+ * leaves the data colours alone (waveform bands, hot-cue palette, phrase,
+ * label and comment colours), which stand for what rekordbox and the
+ * hardware show.
+ *
+ * Rules from the system, in short: tma je plátno, svetlo je akcent; jedna
+ * červená (`signal`), nikdy viac ako ~10 % plochy; okrúhle je len to, čo je
+ * bod alebo sa točí; rohy sa zrezávajú pod 45° (vpravo hore, vľavo dole).
+ *
+ * Fonts: the real møušn faces come first in each stack and are used when
+ * installed. The app's CSP only allows bundled fonts, so none is fetched.
+ */
+
+/* The three møušn faces, bundled in public/fonts (SIL Open Font License, see
+   the OFL-*.txt beside them). Variable fonts: one file per face, weight on the
+   axis, as the system's hover animation expects. */
+@font-face {
+  font-family: "Bitcount Prop Single";
+  src: url("/fonts/BitcountPropSingle.ttf") format("truetype");
+  font-weight: 100 900;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Bricolage Grotesque";
+  src: url("/fonts/BricolageGrotesque.ttf") format("truetype");
+  font-weight: 200 800;
+  font-stretch: 75% 100%;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Martian Mono";
+  src: url("/fonts/MartianMono.ttf") format("truetype");
+  font-weight: 100 800;
+  font-stretch: 75% 112.5%;
+  font-display: swap;
+}
+
+:root {
+  /* --- the system's own tokens --- */
+  --ms-bg: #060607;
+  --ms-surface: #0D0D0F;
+  --ms-surface-raised: #111114;
+  --ms-key: #1C1C1F;
+  --ms-line: #1F1F23;
+  --ms-line-strong: #2A2A2E;
+  --ms-orbit: #34343A;
+  --ms-text: #EDECE6;
+  --ms-text-muted: #B5B4AE;
+  --ms-text-subtle: #8A8A86;
+  --ms-signal: #E80700;
+  --ms-signal-hot: #FF5A4A;
+  --ms-signal-deep: #7E0400;
+  --ms-on-signal: #FFFFFF;
+  --ms-cobalt-text: #6E8BFF;
+  --ms-amber: #FB9600;
+
+  --ms-cut-xs: 7px;
+  --ms-cut-s: 12px;
+  --ms-cut-m: 18px;
+  --ms-spring: cubic-bezier(.3, 1.6, .5, 1);
+  --ms-beam-ease: cubic-bezier(.6, 0, .2, 1);
+
+  --f-display: "Bitcount Prop Single", "Bahnschrift", ui-monospace, "Cascadia Mono", Consolas, monospace;
+  --f-mono: "Martian Mono", "Cascadia Mono", ui-monospace, Consolas, monospace;
+  --f-ui: "Bricolage Grotesque", "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+  --f-window-title: var(--f-display);
+
+  /* --- surfaces: four layers of dark --- */
+  --c-titlebar: var(--ms-surface);
+  --c-titlebar-text: var(--ms-text-subtle);
+  --c-black: var(--ms-bg);
+  --c-top: var(--ms-bg);
+  --c-panel: var(--ms-surface);
+  --c-button: var(--ms-key);
+  --c-raised: var(--ms-surface-raised);
+  --c-select: var(--ms-key);
+  --c-field: var(--ms-bg);
+  --c-field-placeholder: var(--ms-orbit);
+  --c-menu: var(--ms-surface);
+  --c-menu-border: var(--ms-line-strong);
+  --c-context-menu: var(--ms-surface);
+  --c-context-menu-border: var(--ms-line-strong);
+  --c-context-menu-inner: var(--ms-surface-raised);
+  --c-context-menu-text: var(--ms-text);
+  --c-context-menu-text-dim: var(--ms-text-subtle);
+  --c-context-menu-separator: var(--ms-line);
+  --c-search-menu-inner: var(--ms-line-strong);
+  --c-scroll-thumb: var(--ms-line-strong);
+  --c-scroll-track: var(--ms-bg);
+
+  /* --- ink --- */
+  --c-text: var(--ms-text);
+  --c-text-dim: var(--ms-text-subtle);
+  --c-icon-off: var(--ms-text-subtle);
+  --c-icon-on: var(--ms-text);
+  --c-status-text: var(--ms-text-subtle);
+  --c-search-glyph: var(--ms-text-subtle);
+  --c-pref-text: var(--ms-text-muted);
+  --c-pref-control-off: var(--ms-text-subtle);
+  --c-info-label: var(--ms-text-subtle);
+  --c-info-value: var(--ms-text);
+  --c-info-form-text: var(--ms-text-muted);
+  --c-info-tab-text: var(--ms-text-subtle);
+  --c-device-label: var(--ms-text-subtle);
+  --c-filter-label: var(--ms-text-subtle);
+  --c-filter-text: var(--ms-text);
+
+  /* --- the one accent: signal --- */
+  --c-accent: var(--ms-signal);
+  --c-tab-active: var(--ms-signal);
+  --c-rail-lit: var(--ms-signal);
+  --c-pad-active: var(--ms-signal);
+  --c-filter-accent: var(--ms-signal);
+  --c-device-tab-on: var(--ms-signal);
+  --c-info-tab-active: var(--ms-signal);
+  --c-info-tab-active-text: var(--ms-on-signal);
+  --c-pref-select: var(--ms-signal);
+  --c-bars-label: var(--ms-signal-hot);
+  --c-search-focus: var(--ms-signal-hot);
+  --c-meter-fill: var(--ms-text);
+  --c-sync-pending: var(--ms-cobalt-text);
+  --c-error: var(--ms-signal-hot);
+  --c-missing: var(--ms-amber);
+
+  /* --- lines, wells, trays --- */
+  --c-outline: var(--ms-line-strong);
+  --c-rail-box: var(--ms-orbit);
+  --c-meter-track: var(--ms-line);
+  --c-scrub: var(--ms-orbit);
+  --c-scrub-played: var(--ms-text);
+  --c-beat: var(--ms-orbit);
+  --c-beat-head: var(--ms-text-subtle);
+  --c-pad-well: var(--ms-bg);
+  --c-pad-label: var(--ms-text-subtle);
+  --c-pad-edit-off: var(--ms-surface-raised);
+  --c-pad-edit-faint: var(--ms-line-strong);
+  --c-pad-edit-on: var(--ms-signal);
+  --c-deck-button: var(--ms-key);
+  --c-mixer-band: var(--ms-surface);
+  --c-mixer-knob: var(--ms-key);
+  --c-mixer-label: var(--ms-text-subtle);
+  --c-simple-well: var(--ms-bg);
+  --c-simple-disc: var(--ms-surface);
+  --c-info-field: var(--ms-bg);
+  --c-info-field-disabled: var(--ms-surface);
+  --c-info-check-off: var(--ms-key);
+  --c-info-button: var(--ms-text-subtle);
+  --c-info-sleeve-border: var(--ms-line-strong);
+  --c-cue-row: var(--ms-bg);
+  --c-device-row: var(--ms-surface);
+  --c-filter-strip: var(--ms-surface);
+  --c-filter-chip: var(--ms-bg);
+  --c-link-strip: var(--ms-surface);
+  --c-link-button: var(--ms-surface);
+  --c-link-strip-off: var(--ms-key);
+  --c-pref-button-top: var(--ms-key);
+  --c-pref-button-bottom: var(--ms-surface-raised);
+  --c-pref-button-border: var(--ms-line-strong);
+  --c-pref-key-badge: var(--ms-key);
+}
+
+/* ---------- Type ---------- */
+/* Numbers are timecode: fixed-width, and tabular where the face allows. */
+html { font-variation-settings: "wdth" 100; }
+:root { font-variant-numeric: tabular-nums; }
+
+/* ---------- Shape: the cut corner ---------- */
+/* Two opposite corners are cut, top right and bottom left, the way the slash
+   runs. Fields get the key cut. Popups and windows do NOT: a clip-path also
+   clips everything that opens outside its box, and a menu's submenu does
+   exactly that, so a clipped menu cannot expand. */
+input:not([type="checkbox"], [type="radio"], [type="range"], [type="color"]),
+select,
+textarea {
+  border-radius: 0;
+  caret-color: var(--ms-signal);
+  clip-path: polygon(0 0, calc(100% - var(--ms-cut-s)) 0, 100% var(--ms-cut-s), 100% 100%, var(--ms-cut-s) 100%, 0 calc(100% - var(--ms-cut-s)));
+}
+
+/* ---------- Focus: a hairline in signal, not a blue box ---------- */
+:focus-visible:not([tabindex="-1"]) { outline: 1px solid var(--ms-signal-hot); outline-offset: -1px; }
+
+/* ---------- Motion: light flows, it does not blink ---------- */
+button, [role="tab"], [role="switch"], [role="checkbox"] {
+  transition: background-color .5s ease, border-color .5s ease, color .5s ease, box-shadow .5s ease;
+}
+
+/* ---------- Selection and scrollbars ---------- */
+::selection { background: var(--ms-signal); color: var(--ms-on-signal); }
+
+/* Every scroll area gets the list's dark bar unless it draws its own: the
+   platform's light one shows up white against the dark system (SET PLANNER's
+   timeline did). Panes with their own bars override these by class. */
+::-webkit-scrollbar { width: var(--s-scrollbar-w); height: var(--s-scrollbar-w); }
+::-webkit-scrollbar-track { background: var(--c-scroll-track); }
+::-webkit-scrollbar-corner { background: var(--c-scroll-track); }
+::-webkit-scrollbar-thumb {
+  background: var(--c-scroll-thumb);
+  border: var(--s-scroll-thumb-inset) solid var(--c-scroll-track);
+  border-radius: calc(var(--s-scroll-thumb-radius) + var(--s-scroll-thumb-inset));
+  background-clip: padding-box;
+}
+::-webkit-scrollbar-thumb:hover { background-color: var(--c-scrub); }
+::-webkit-scrollbar-button { display: none; }
+
+/* ---------- The name: the ø is the slash, in signal ---------- */
+.ms-slash-o { color: var(--ms-signal); text-shadow: 0 0 .35em rgb(232 7 0 / 70%); }
+
+/* ---------- Labels: Martian Mono, caps, sparse (the system's `caption`) ---------- */
+[data-testid="app-cost"],
+[role="columnheader"] {
+  font-family: var(--f-mono);
+  font-size: 10px;
+  letter-spacing: .06em;
+  text-transform: uppercase;
+}
+
+/* ---------- The title bar carries the name in the display face ---------- */
+[data-testid="title-bar"] { font-family: var(--f-display); font-weight: 370; letter-spacing: .02em; }
+
+/* =====================================================================
+   Motion. Light flows, it does not blink: everything that changes state
+   eases over ~0.4-0.5 s, and everything that arrives springs in. The spring
+   is the system's `cubic-bezier(.3, 1.6, .5, 1)`. prefers-reduced-motion
+   turns all of it off (base.css).
+   ===================================================================== */
+
+/* `backwards`, never `both`: a held `scale`/`translate` makes the element a
+   containing block for fixed children, which would mis-place a submenu. */
+/* Windows and popups arrive: a small rise on the spring, the scrim fades. */
+dialog[open] { animation: ms-arrive .45s var(--ms-spring) backwards; }
+dialog[open]::backdrop { animation: ms-fade .35s ease backwards; }
+[role="menu"], [role="listbox"] { animation: ms-pop .28s var(--ms-spring) backwards; transform-origin: top left; }
+@keyframes ms-arrive { from { opacity: 0; translate: 0 14px; scale: .96; } to { opacity: 1; translate: 0 0; scale: 1; } }
+@keyframes ms-pop { from { opacity: 0; scale: .92; } to { opacity: 1; scale: 1; } }
+@keyframes ms-fade { from { opacity: 0; } to { opacity: 1; } }
+
+/* Preference panes and tab panels fade up as they are chosen. */
+[role="tabpanel"] { animation: ms-rise .4s var(--ms-beam-ease) backwards; }
+@keyframes ms-rise { from { opacity: 0; translate: 0 8px; } to { opacity: 1; translate: 0 0; } }
+
+/* Presses sink; releases bounce back. */
+button:not(:disabled):active, [role="tab"]:active { scale: .96; }
+button, [role="tab"] { transition-property: background-color, border-color, color, box-shadow, scale, translate, opacity; transition-duration: .45s, .45s, .45s, .45s, .18s, .18s, .3s; transition-timing-function: ease, ease, ease, ease, var(--ms-spring), var(--ms-spring), ease; }
+
+/* A hot cue lands: the set pad pops in as the cue is written. */
+[data-set] > span { animation: ms-land .55s var(--ms-spring) backwards; }
+@keyframes ms-land { from { scale: .4; opacity: 0; } to { scale: 1; opacity: 1; } }
+
+/* List rows ease into hover and selection instead of snapping. */
+[role="row"] { transition: background-color .35s ease, box-shadow .4s ease; }
+
+/* New rows and rows that finish being analysed settle in. */
+[role="row"][data-analysing] { animation: ms-breathe 2.4s ease-in-out infinite; }
+@keyframes ms-breathe { 50% { background-color: rgb(232 7 0 / 5%); } }
+
+/* Meters, progress and anything with a width glide. */
+[role="progressbar"] span { transition: width .5s var(--ms-beam-ease); }
+
+/* Focus draws in. */
+:focus-visible:not([tabindex="-1"]) { transition: outline-offset .2s var(--ms-spring); }
+
+/* Scrollbar thumbs fade in on hover rather than appearing. */
+::-webkit-scrollbar-thumb { transition: background-color .3s ease; }

@@ -18,7 +18,7 @@
   max-width: calc(100vw - 32px);
   max-height: calc(100vh - 32px);
   overflow: hidden;
-  border-radius: 10px;
+  border-radius: 0;
   background: var(--c-black);
   color: var(--c-icon-on);
   font-size: var(--f-size-pref-label);
@@ -100,7 +100,7 @@
   height: var(--s-pref-select-h);
   padding: 0 10px;
   border: 1px solid var(--c-pref-button-border);
-  border-radius: 2px;
+  border-radius: 0;
   background: linear-gradient(var(--c-pref-button-top), var(--c-pref-button-bottom));
   color: var(--c-icon-on);
   font: inherit;

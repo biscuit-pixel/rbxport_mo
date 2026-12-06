@@ -19,7 +19,7 @@
 .controls select, .controls input, .controls button {
   height: 26px;
   border: 1px solid var(--c-raised);
-  border-radius: 4px;
+  border-radius: 0;
   background: var(--c-button);
   color: var(--c-text);
   font: inherit;

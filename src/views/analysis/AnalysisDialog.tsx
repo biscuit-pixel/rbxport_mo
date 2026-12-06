@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import type { AnalysisSettings } from "@/ipc/types";
+import type { AnalysisSettings, DropCueOptions } from "@/ipc/types";
 import { useTranslation } from "@/i18n";
 import { BPM_RANGES, bpmRangeLimits, type AnalysisMode, type BpmRange } from "@/lib/preferences";
 import { lastAnalysisChoice, rememberAnalysisChoice } from "@/lib/analysisChoice";
@@ -16,7 +16,7 @@ export type AnalysisChoice = AnalysisSettings & { mode: AnalysisMode };
  * BPM / Grid ticked and greyed, since every track it covers has never been
  * analysed [OBS: rekordbox 7.2.14, chris-win11].
  */
-export function AnalysisDialog({ count, auto = false, initialMode, initialBpmRange, initialFirstBeatCue, onConfirm, onCancel }: {
+export function AnalysisDialog({ count, auto = false, initialMode, initialBpmRange, initialFirstBeatCue, initialDropCues, initialDropOptions, onConfirm, onCancel }: {
   count: number;
   /** The launch prompt for never-analysed Collection tracks. */
   auto?: boolean;
@@ -25,6 +25,8 @@ export function AnalysisDialog({ count, auto = false, initialMode, initialBpmRan
   initialBpmRange: BpmRange;
   /** The Preferences switch, which this window has no box for. */
   initialFirstBeatCue: boolean;
+  initialDropCues: boolean;
+  initialDropOptions?: DropCueOptions | undefined;
   onConfirm: (settings: AnalysisChoice) => void;
   onCancel: () => void;
 }) {
@@ -36,6 +38,8 @@ export function AnalysisDialog({ count, auto = false, initialMode, initialBpmRan
     ...(auto ? {} : lastAnalysisChoice()),
     ...bpmRangeLimits(initialBpmRange),
     firstBeatCue: initialFirstBeatCue,
+    dropCues: initialDropCues,
+    dropOptions: initialDropOptions,
   }));
   const dialog = useRef<HTMLDialogElement>(null);
   useEffect(() => {

@@ -616,6 +616,22 @@ export function nearestBeatMs(grid: BeatGrid, ms: number): number {
 }
 
 /**
+ * The start of the bar nearest `ms`: the beat numbered 1 that is closest, or
+ * the nearest beat of any number when the grid has no 1 at all. Where a drop
+ * belongs, as it begins on the downbeat.
+ */
+export function nearestDownbeatMs(grid: BeatGrid, ms: number): number {
+  let best: number | null = null;
+  for (let i = 0; i < grid.times.length; i++) {
+    if (grid.numbers[i] !== 1) continue;
+    const at = grid.times[i] ?? 0;
+    if (best === null || Math.abs(at - ms) < Math.abs(best - ms)) best = at;
+    else if (at > ms) break;
+  }
+  return best ?? nearestBeatMs(grid, ms);
+}
+
+/**
  * A place as a count of grid steps from the first one: 2.25 is a quarter of
  * the way from the third step to the fourth. Before the first step and past
  * the last the edge spacing carries on, so a cue in an intro the grid does not

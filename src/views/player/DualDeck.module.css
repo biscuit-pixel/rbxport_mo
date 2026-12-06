@@ -108,7 +108,7 @@
 .syncButton,
 .masterButton {
   border: 0;
-  border-radius: 2px;
+  border-radius: 0;
   background: var(--c-deck-button);
   color: var(--c-text);
   font-size: var(--f-size-dual-button);
@@ -216,7 +216,7 @@
   box-sizing: border-box;
   height: var(--s-player-dual-btn-h);
   border: 0;
-  border-radius: 2px;
+  border-radius: 0;
   background: var(--c-deck-button);
   color: var(--c-text);
   font-size: var(--f-size-dual-button);
@@ -254,8 +254,8 @@
   border-color: var(--c-pad-active);
   color: var(--c-icon-on);
 }
-.controls button:hover:not(:disabled) { background: #383838; color: #fff; }
-.controls button[data-on]:hover:not(:disabled) { background: #4a82ed; border-color: #4a82ed; }
+.controls button:hover:not(:disabled) { background: var(--c-raised); color: #fff; }
+.controls button[data-on]:hover:not(:disabled) { background: var(--c-accent); border-color: var(--c-accent); }
 
 /* The two fields print their number in a regular face a size up. */
 .loopField,

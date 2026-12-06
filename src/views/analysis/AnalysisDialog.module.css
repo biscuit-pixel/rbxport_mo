@@ -51,7 +51,7 @@
   min-width: 88px;
   height: var(--s-pref-button-h);
   border: 1px solid var(--c-pref-button-border);
-  border-radius: 2px;
+  border-radius: 0;
   background: linear-gradient(var(--c-pref-button-top), var(--c-pref-button-bottom));
   color: inherit;
   font: inherit;

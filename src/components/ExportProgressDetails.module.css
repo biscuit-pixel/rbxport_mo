@@ -19,7 +19,7 @@
   margin: 0 0 2px;
   appearance: none;
   border: 1px solid var(--c-cue-ring);
-  border-radius: 4px;
+  border-radius: 0;
   overflow: hidden;
   background: transparent;
   accent-color: var(--c-cue-ring);

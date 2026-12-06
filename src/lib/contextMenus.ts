@@ -19,6 +19,11 @@ export type TrackAction =
   | "importToCollection"
   | "analysisLock"
   | "analysisUnlock"
+  | "detectDrops"
+  | "resetHotCues"
+  | "resetMemoryCues"
+  | "resetAllCues"
+  | "resetAnalysis"
   | `addToPlaylist:${string}`
   | "addToTagList"
   | "reloadTag"
@@ -46,6 +51,7 @@ export type TreeAction =
   | "createSmartPlaylist"
   | "editSmartPlaylist"
   | "createFolder"
+  | "importZip"
   | "addArtwork"
   | "rename"
   | "delete"
@@ -131,6 +137,20 @@ export const TRACK_MENU: readonly MenuRow<TrackAction>[] = [
   SEPARATOR,
   { label: "Import To Collection", action: "importToCollection", needs: "loose" },
   { label: "Analyze Track", action: "analyse" },
+  // This fork's own rows: the repair tools for the drop detector, and a way
+  // back to a clean track. Each asks before it removes anything.
+  { label: "Re-detect Drops", action: "detectDrops", needs: "track" },
+  {
+    label: "Reset",
+    action: null,
+    submenu: true,
+    items: [
+      { label: "Hot Cues", action: "resetHotCues", needs: "track" },
+      { label: "Memory Cues", action: "resetMemoryCues", needs: "track" },
+      { label: "All Cues", action: "resetAllCues", needs: "track" },
+      { label: "Analysis", action: "resetAnalysis", needs: "track" },
+    ],
+  },
   {
     label: "Analysis Lock",
     action: null,
@@ -253,6 +273,8 @@ export function treeMenu(
       { label: "Create New Playlist", action: "createPlaylist" },
       { label: "Create New Intelligent Playlist", action: "createSmartPlaylist" },
       { label: "Create New Folder", action: "createFolder" },
+      // This fork's own row: a ZIP becomes a playlist named after it.
+      { label: "Import ZIP as Playlist…", action: "importZip" },
     ];
   }
   const folder = kind === "folder";
@@ -268,6 +290,7 @@ export function treeMenu(
       { label: "Create New Playlist", action: "createPlaylist" },
       { label: "Create New Intelligent Playlist", action: "createSmartPlaylist" },
       { label: "Create New Folder", action: "createFolder" },
+      { label: "Import ZIP as Playlist…", action: "importZip" },
       SEPARATOR,
       { label: "Playlist display setting", action: null },
       SEPARATOR,
@@ -517,6 +540,12 @@ export function deckMenu(state: DeckMenuState): readonly MenuRow<DeckAction>[] {
 /** Writes to the shared library, so rekordbox running is a refusal. */
 const WRITES: ReadonlySet<string> = new Set([
   "analyse",
+  "importZip",
+  "detectDrops",
+  "resetHotCues",
+  "resetMemoryCues",
+  "resetAllCues",
+  "resetAnalysis",
   "importToCollection",
   "createSmartPlaylist",
   "editSmartPlaylist",

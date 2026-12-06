@@ -8,7 +8,7 @@
   padding: 4px 0;
   background: var(--c-raised);
   border: 1px solid var(--c-panel);
-  border-radius: 4px;
+  border-radius: 0;
   /* The same drop as the header's menu; not the zoom scrim, which is a
      ground for the waveform behind it and is tuned separately. */
   box-shadow: 0 8px 24px var(--c-shadow-panel);

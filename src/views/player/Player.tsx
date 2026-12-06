@@ -74,6 +74,7 @@ import {
   tempoAtMs,
   tempoAnnotations,
   type BeatGrid as TrackBeatGrid,
+  nearestDownbeatMs,
 } from "@/lib/player";
 import { type DeckLoop, usePlayback } from "@/store/usePlayback";
 import { usePreferences, usePreferencesContext, useTooltip } from "@/store/usePreferences";
@@ -89,7 +90,7 @@ import { loadDeckQuantize, saveDeckQuantize } from "@/lib/deckQuantize";
 import {
   beatNudgeFor, beatWait, inPhaseAt, MAX_TEMPO, MIN_TEMPO, syncTo, tempoFor, type Deck as SyncDeck,
 } from "@/lib/sync";
-import { detectPlatform, dispatchBinding, FIXED_JUMPS, matchBinding, type Action } from "@/lib/shortcuts";
+import { detectPlatform, dispatchBinding, FIXED_JUMPS, keyHint, matchBinding, type Action } from "@/lib/shortcuts";
 import { runCommand, type CommandHandler, type CommandHandlers, type CommandInput } from "@/lib/commands";
 import { useCommands } from "@/store/useCommands";
 import { keyMap } from "@/lib/keyPresets";
@@ -1421,6 +1422,48 @@ export const Player = memo(function Player({
   // let a cached WebKit render show an enabled-action tooltip on a control
   // that the hook had already disabled.
   const hotCueEditReason = hot.canEdit ? undefined : READ_ONLY_REASON;
+  // The keys the deck answers to, as the Keyboard pane has them now: shown on
+  // the controls as keycaps.
+  const hintPlatform = useMemo(() => detectPlatform(), []);
+  const hintKeys = useMemo(() => keyMap(preferences.keyboard), [preferences.keyboard]);
+  const hint = useCallback(
+    (action: Action) => keyHint(action, deck === "b" ? "b" : "a", hintPlatform, hintKeys),
+    [deck, hintPlatform, hintKeys],
+  );
+  // Tag Drop, the repair for a drop the detector missed: the first free pad
+  // goes on the downbeat nearest the playhead, and a memory cue beside it when
+  // Preferences mirror drops as memory cues. Re-detect finds them all again.
+  const tagDrop = useCallback(() => {
+    if (!hot.canEdit || track === null || track === undefined) return;
+    const letter = PADS.find((l) => hot.at(l) === null);
+    if (letter === undefined) {
+      onError?.("Every hot cue pad is taken. Clear one to tag another drop.");
+      return;
+    }
+    const at = Math.max(positionNow(), 0) * 1000;
+    const positionMs = Math.round(nearestDownbeatMs(grid, at));
+    const mirror = (preferences.analysis.dropOptions?.memoryOnDrops ?? true)
+      && !cues.some((c) => c.memory && Math.abs(c.positionMs - positionMs) <= 250);
+    const trackId = track.id;
+    writeCue(async (edits) => {
+      await edits.addCue(trackId, { hot: letter }, positionMs);
+      if (mirror) await edits.addCue(trackId, "memory", positionMs);
+    });
+  }, [hot, track, positionNow, grid, preferences.analysis.dropOptions, cues, writeCue, onError]);
+  const redetectDrops = useCallback(() => {
+    if (!hot.canEdit || track === null || track === undefined) return;
+    const trackId = track.id;
+    void (async () => {
+      const backend = await getBackend();
+      if (!(await backend.confirm("Find this track’s drops again? Its hot and memory cues are replaced by the new ones."))) return;
+      try {
+        await backend.edits.redetectDropCues(trackId, preferences.analysis.dropOptions, true);
+        onError?.(null);
+      } catch (e) {
+        onError?.(e instanceof Error ? e.message : String(e));
+      }
+    })();
+  }, [hot.canEdit, track, preferences.analysis.dropOptions, onError]);
   // The GRID EDIT cluster. The playhead it reads is the extrapolated one:
   // a beat is a few frames, and the frame loop's copy can be a frame behind.
   const positionMs = useCallback(() => positionNow() * 1000, [positionNow]);
@@ -2057,6 +2100,7 @@ export const Player = memo(function Player({
     cue: once(holdCue),
     quantize: live(toggleQuantize),
     memoryCue: once(memory.store),
+    tagDrop: once(tagDrop),
     previousMemoryCue: live(memory.callPrevious),
     nextMemoryCue: live(memory.callNext),
     deleteMemoryCue: once(memory.deleteAtHead),
@@ -2263,6 +2307,7 @@ export const Player = memo(function Player({
           disabled={playback.idle}
         >
           CUE
+          {hint("cue") ? <kbd className={styles.keycap} data-corner="">{hint("cue")}</kbd> : null}
         </button>
   );
 
@@ -2280,6 +2325,7 @@ export const Player = memo(function Player({
               not need to share the frame with. */}
           <span className={styles.playGlyph} aria-hidden />
           <span className={styles.pauseGlyph} aria-hidden />
+          {hint("playPause") ? <kbd className={styles.keycap} data-corner="">{hint("playPause")}</kbd> : null}
         </button>
   );
 
@@ -2711,6 +2757,7 @@ export const Player = memo(function Player({
                     } : undefined}
                   >
                     <span className={styles.padInner}>{letter}</span>
+                    {hint(`hotCue${letter}` as Action) ? <kbd className={styles.keycap} data-corner="">{hint(`hotCue${letter}` as Action)}</kbd> : null}
                   </button>
                   {/* rekordbox's pad ✕: "To delete a Hot Cue, point on it
                       with the mouse cursor, and then click [X]" (manual
@@ -2750,6 +2797,7 @@ export const Player = memo(function Player({
                 onClick={memory.store}
               >
                 MEMORY
+                {hint("memoryCue") ? <kbd className={styles.keycap}>{hint("memoryCue")}</kbd> : null}
               </button>
               <button
                 type="button"
@@ -2760,6 +2808,7 @@ export const Player = memo(function Player({
                 onClick={memory.callPrevious}
               >
                 ◀
+                {hint("previousMemoryCue") ? <kbd className={styles.keycap}>{hint("previousMemoryCue")}</kbd> : null}
               </button>
               <button
                 type="button"
@@ -2770,6 +2819,7 @@ export const Player = memo(function Player({
                 onClick={memory.callNext}
               >
                 ▶
+                {hint("nextMemoryCue") ? <kbd className={styles.keycap}>{hint("nextMemoryCue")}</kbd> : null}
               </button>
               <button
                 type="button"
@@ -2780,6 +2830,35 @@ export const Player = memo(function Player({
                 onClick={memory.deleteAtHead}
               >
                 ✕
+                {hint("deleteMemoryCue") ? <kbd className={styles.keycap}>{hint("deleteMemoryCue")}</kbd> : null}
+              </button>
+            </div>
+
+            {/* The drop tools: the detector is a guess, and these are the
+                repair. TAG DROP puts a hot cue on the downbeat nearest the
+                playhead; RE-DETECT sweeps the track's cues away and runs the
+                detector again with the Preferences' settings. */}
+            <div className={styles.dropTools} aria-label="Drop cues">
+              <button
+                type="button"
+                className={styles.dropTool}
+                aria-label="Tag drop"
+                title={tip(hotCueEditReason ?? "Tag Drop: hot cue on the nearest downbeat")}
+                disabled={!hot.canEdit}
+                onClick={tagDrop}
+              >
+                TAG DROP
+                {hint("tagDrop") ? <kbd className={styles.keycap}>{hint("tagDrop")}</kbd> : null}
+              </button>
+              <button
+                type="button"
+                className={styles.dropTool}
+                aria-label="Re-detect drops"
+                title={tip(hotCueEditReason ?? "Re-detect drops, replacing this track’s hot and memory cues")}
+                disabled={!hot.canEdit}
+                onClick={redetectDrops}
+              >
+                RE-DETECT
               </button>
             </div>
 

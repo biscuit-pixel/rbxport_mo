@@ -37,6 +37,11 @@ mod limiter;
 mod metronome;
 mod meter;
 mod mixer;
+mod compressor;
+/// Renders a planned set to one file: SET PLANNER's audio engine.
+pub mod render;
+/// Plays a planned set live: SET PLANNER's transport.
+pub mod set_player;
 #[cfg(feature = "rubberband")]
 mod rubberband;
 mod scrub;
@@ -67,7 +72,8 @@ pub use limiter::{
     MAX_CEILING_DB, MAX_INPUT_GAIN_DB, MAX_RELEASE_MS, MIN_CEILING_DB, MIN_INPUT_GAIN_DB, MIN_RELEASE_MS,
 };
 pub use metronome::{ClickSound, ClickVolume, GridBeat, Metronome, MetronomeSettings};
-pub use mixer::{Band, Channel, Curve, Fade, MixerSettings};
+pub use mixer::{Band, Channel, ChannelSettings, Curve, Fade, MixerSettings};
+pub use compressor::{Compressor, CompressorSettings};
 #[cfg(feature = "rubberband")]
 pub use rubberband::RubberBand;
 pub use stretch::{Stretcher, Varispeed, Wsola, MAX_RATIO, MIN_RATIO};
@@ -90,6 +96,8 @@ pub enum DeckError {
     Decode(String),
     #[error(transparent)]
     Io(#[from] std::io::Error),
+    #[error("stopped")]
+    Cancelled,
 }
 
 pub type Result<T> = std::result::Result<T, DeckError>;

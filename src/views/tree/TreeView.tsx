@@ -349,6 +349,8 @@ export interface TreeViewProps {
   /** Create, delete and rename, which the shell owns because they write. */
   onCreatePlaylist?: (parent: TreeNode) => void;
   onCreateFolder?: (parent: TreeNode) => void;
+  /** Choose ZIP files and make a playlist of each under this node. */
+  onImportZip?: (parent: TreeNode) => void;
   onDeleteNode?: (node: TreeNode) => void;
   onRenameNode?: (node: TreeNode, name: string) => void;
   /**
@@ -412,7 +414,7 @@ export interface TreeViewProps {
 
 export const TreeView = memo(function TreeView({
   nodes, selectedId, side = "main", onSelect, dragging, onDropTracks, onDropFiles, onExport, exportDevices, onExportFile,
-  onCreatePlaylist, onCreateFolder, onDeleteNode, onRenameNode, onMoveNode, readOnly = false,
+  onCreatePlaylist, onCreateFolder, onImportZip, onDeleteNode, onRenameNode, onMoveNode, readOnly = false,
   onExpand, showCounts = false, onOpenSync,
   initialExpansion, onExpansionChange,
   onCreateSmartPlaylist, onEditSmartPlaylist, onAddArtwork, onAddToShortcut, onSortItems,
@@ -724,6 +726,9 @@ export const TreeView = memo(function TreeView({
                 break;
               case "createFolder":
                 onCreateFolder?.(menu.node);
+                break;
+              case "importZip":
+                onImportZip?.(menu.node);
                 break;
               case "createSmartPlaylist":
                 onCreateSmartPlaylist?.(menu.node);

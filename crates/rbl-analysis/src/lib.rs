@@ -18,6 +18,7 @@
 
 pub mod attack;
 pub mod downbeat;
+pub mod drops;
 pub mod key;
 pub mod onset;
 pub mod phrase;
@@ -39,6 +40,8 @@ pub struct Analysis {
     pub peak: f32,
     /// RMS over the whole track.
     pub rms: f32,
+    /// Drops on the grid; empty unless [`AnalysisOptions::drops`] asked for them.
+    pub drops: Vec<drops::Drop>,
 }
 
 /// Beats before the first downbeat, in `0..4`, for a grid whose downbeat is
@@ -63,6 +66,9 @@ pub struct AnalysisOptions {
     pub tempo: tempo::TempoOptions,
     pub attacks: attack::AttackOptions,
     pub key: key::KeyOptions,
+    /// Look for drops after the grid is final, with these settings. One more
+    /// pass over the audio; `None` skips it.
+    pub drops: Option<drops::DetectOptions>,
 }
 
 /// Named application presets. Both use the requested 70–180 BPM range.
@@ -188,7 +194,14 @@ pub fn analyse_with(samples: &[f32], sample_rate: u32, options: AnalysisOptions)
     };
     let key = key.map(|report| report.key);
 
-    Analysis { tempo, key, waveform, peak, rms }
+    let drops = if let Some(detect) = &options.drops {
+        let duration_ms = (samples.len() as f64 / f64::from(sample_rate.max(1)) * 1000.0) as u32;
+        drops::detect_drops_with(samples, sample_rate, &tempo.beats, duration_ms, detect)
+    } else {
+        Vec::new()
+    };
+
+    Analysis { tempo, key, waveform, peak, rms, drops }
 }
 
 /// What the front stages produce from the audio alone.

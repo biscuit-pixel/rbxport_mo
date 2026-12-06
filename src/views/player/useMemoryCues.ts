@@ -91,7 +91,10 @@ export function useMemoryCues(deck: MemoryCueDeck): MemoryCueActions {
   const store = useCallback(() => {
     if (!canEdit || trackId === null) return;
     // [OBS] Ten at most, memory cues and memory loops together (@0x101b9dde8).
-    if (cues.filter((c) => c.memory).length >= MEMORY_CUE_LIMIT) return;
+    if (cues.filter((c) => c.memory).length >= MEMORY_CUE_LIMIT) {
+      onError?.(`A track holds ${MEMORY_CUE_LIMIT} memory cues at most. Delete one to add another.`);
+      return;
+    }
     const loop = playingLoop?.() ?? null;
     if (loop && loop.outSeconds > loop.inSeconds) {
       const inMs = Math.round(Math.max(loop.inSeconds, 0) * 1000);

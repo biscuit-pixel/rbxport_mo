@@ -488,6 +488,21 @@ export interface Backend {
    */
   exportLoopWav(track: string, title: string, inMs: number, outMs: number): Promise<number | null>;
   /**
+   * SET PLANNER's Render set: asks where, then mixes the timeline down to one
+   * WAV or MP3. Resolves to the report, or null when the dialog is cancelled.
+   */
+  renderSet(clips: readonly RenderClip[], settings: RenderSettings, name: string): Promise<RenderReport | null>;
+  /** Stops a running render; `renderSet` then rejects with a Cancelled error. */
+  cancelRender(): Promise<void>;
+  /** Render progress, 0 to 1. */
+  onRenderProgress(listener: (fraction: number) => void): () => void;
+  /** SET PLANNER playback: plays the set from `fromSec`, replacing what plays. */
+  plannerPlay(clips: readonly RenderClip[], settings: RenderSettings, fromSec: number): Promise<void>;
+  /** Stops playback; resolves to where it stopped, or null when nothing played. */
+  plannerStop(): Promise<number | null>;
+  /** The playhead, in seconds of the set, ~30 times a second while playing. */
+  onPlannerPosition(listener: (position: { sec: number; playing: boolean }) => void): () => void;
+  /**
    * Export a playlist to a file, where the platform's save dialog says:
    * `m3u8`, or rekordbox's tab-separated `txt`. Resolves to how many tracks,
    * or null when cancelled.
@@ -896,6 +911,8 @@ export interface Backend {
 
   /** Opens a folder picker; null when it is cancelled. */
   pickFolder(title: string): Promise<string | null>;
+  /** Asks for one or more ZIP files; an empty list when cancelled. */
+  pickZips(title: string): Promise<string[]>;
   /** The platform's file dialog for one JPEG or PNG; null when cancelled. */
   pickImage(title: string): Promise<string | null>;
 
@@ -1681,6 +1698,25 @@ export interface ExportProgress {
   title: string;
 }
 
+/** How the drop pass finds drops and which cues it sets around them. */
+export interface DropCueOptions {
+  /** How sure it has to be before a rise in the bass counts as a drop. */
+  sensitivity: "low" | "normal" | "high";
+  /** A memory cue every this many bars from the first downbeat; 0 for none. */
+  memoryEveryBars: number;
+  /** Memory cues ahead of each drop, for the build-up; 0 for none. */
+  cuesBefore: number;
+  /** Bars between them: 2 cues at 16 bars sit 16 and 32 bars before the drop. */
+  beforeSpacingBars: number;
+  /** Most hot cues per track, 1 to 8. */
+  hotCues: number;
+  /** A memory cue on each hot cue too. */
+  memoryOnDrops: boolean;
+}
+
+/** Which of a track's cues a reset removes. */
+export type CueResetScope = "hot" | "memory" | "all";
+
 /** Results selected for replacement, and timing options for this batch. */
 export interface AnalysisSettings {
   bpmGrid: boolean;
@@ -1690,6 +1726,10 @@ export interface AnalysisSettings {
   maxBpm: number;
   /** Add a memory cue on the new grid's first beat unless one is there. */
   firstBeatCue: boolean;
+  /** Hot cues on the drops, memory cues every 16 bars and on each drop. */
+  dropCues: boolean;
+  /** What the drop pass looks for; the shell's defaults when left out. */
+  dropOptions?: DropCueOptions | undefined;
 }
 
 /** What analysing one track found, now written to the library. */
@@ -1979,6 +2019,12 @@ export interface Edits {
   /** Names a cue; an empty name leaves it unnamed. */
   setCueComment(cue: string, comment: string): Promise<void>;
   deleteCue(cue: string): Promise<void>;
+  /** Removes the hot cues, the memory cues or both from each track; resolves to how many went. */
+  resetTrackCues(tracks: readonly string[], scope: CueResetScope): Promise<number>;
+  /** Clears each track's analysis (BPM, key, grid and files); cues are kept. */
+  resetTrackAnalysis(tracks: readonly string[]): Promise<number>;
+  /** Finds a track's drops again on its grid; `replace` clears its cues first. */
+  redetectDropCues(track: string, options: DropCueOptions | undefined, replace: boolean): Promise<{ hot: number; memory: number }>;
   /**
    * Convert Memory Cues to Hot Cues: each memory cue, by position, into the
    * next free slot from A. Resolves to how many were made.
@@ -2269,4 +2315,61 @@ export interface DeviceSettings {
   /** `menuItem` of the sort option shown beside the track name, or null for Not Specified. */
   subColumn: number | null;
   colors: ColorName[];
+}
+
+/** A point on a render envelope: seconds from the set's start, and a value. */
+export interface RenderPoint {
+  sec: number;
+  value: number;
+}
+
+/** One clip of a set to render, in seconds. */
+export interface RenderClip {
+  track: string;
+  startSec: number;
+  /** The part of the track that plays, in the track's own time. */
+  fromSec: number;
+  toSec: number;
+  /** Track time per set time: the set's tempo over the track's. */
+  ratio: number;
+  semitones: number;
+  fadeInSec: number;
+  fadeOutSec: number;
+  /** −1 to 1; 0 is a straight line. */
+  fadeInCurve: number;
+  fadeOutCurve: number;
+  gainDb: number;
+  /** Fader 0–1 and EQ knobs 0–1 (0.5 flat). Empty is untouched. */
+  volume: RenderPoint[];
+  low: RenderPoint[];
+  mid: RenderPoint[];
+  high: RenderPoint[];
+}
+
+export interface CompressorSettings {
+  enabled: boolean;
+  thresholdDb: number;
+  ratio: number;
+  attackMs: number;
+  releaseMs: number;
+  makeupDb: number;
+  kneeDb: number;
+}
+
+export interface RenderSettings {
+  format: "wav" | "mp3";
+  masterGainDb: number;
+  compressor: CompressorSettings;
+  limiter: boolean;
+  ceilingDb: number;
+}
+
+export interface RenderReport {
+  seconds: number;
+  bytes: number;
+  peakDb: number;
+  /** The most the compressor turned the set down, in dB (zero or negative). */
+  compressionDb: number;
+  /** Titles of clips whose files could not be played. */
+  skipped: string[];
 }

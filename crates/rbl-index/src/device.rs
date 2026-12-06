@@ -37,6 +37,9 @@ pub struct DeviceRow {
     pub color: u8,
     /// Whether the stick's library names an analysis file for the track.
     pub analysed: bool,
+    /// Where that analysis `.DAT` is on the stick, or empty for none: its
+    /// `.EXT` beside it holds the track's cues.
+    pub analysis: PathBuf,
     /// Whether the stick's library names artwork for the track.
     pub has_artwork: bool,
 }

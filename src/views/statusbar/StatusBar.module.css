@@ -27,7 +27,7 @@
   flex: none;
   padding: 2px 6px;
   border: 0;
-  border-radius: 2px;
+  border-radius: 0;
   background: var(--c-meter-yellow);
   color: var(--c-black);
   font: inherit;
@@ -39,7 +39,7 @@
 /* LINK on, drawn as the read-only pill is: a state of the library, said once. */
 .link {
   padding: 2px 6px;
-  border-radius: 2px;
+  border-radius: 0;
   background: var(--c-raised);
   color: var(--c-icon-on);
   font-size: var(--f-size-xs);
@@ -103,7 +103,7 @@
   gap: 4px;
   padding: 2px 8px;
   border: 1px solid var(--c-raised);
-  border-radius: 3px;
+  border-radius: 0;
   background: transparent;
   color: var(--c-text);
   font: inherit;
@@ -118,7 +118,7 @@
   margin-left: 8px;
   padding: 1px 6px;
   border: 1px solid var(--c-raised);
-  border-radius: 3px;
+  border-radius: 0;
   background: var(--c-button);
   color: var(--c-text);
   font: inherit;
@@ -133,7 +133,7 @@
   flex: none;
   padding: 1px 8px;
   border: 1px solid var(--c-raised);
-  border-radius: 3px;
+  border-radius: 0;
   background: var(--c-button);
   color: var(--c-text);
   font: inherit;
@@ -150,7 +150,7 @@
 
 .backupActivity { margin-right: 8px; min-width: 0; max-width: 50vw; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
-.backupProgress { width: 160px; height: 6px; margin: 0; border: 0; border-radius: 3px; overflow: hidden; appearance: none; background: var(--c-raised); accent-color: var(--c-accent); }
+.backupProgress { width: 160px; height: 6px; margin: 0; border: 0; border-radius: 0; overflow: hidden; appearance: none; background: var(--c-raised); accent-color: var(--c-accent); }
 .backupProgress::-webkit-progress-bar { background: var(--c-raised); }
 .backupProgress::-webkit-progress-value { background: var(--c-accent); }
 .backupProgress:indeterminate { opacity: .65; background: var(--c-accent); }

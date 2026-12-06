@@ -15,7 +15,7 @@ import type {
   DatabaseDrive, EditHistoryState, ItunesLibrary, LibraryProblem, LibrarySummary, LinkPeerSeen, Meters,
   LinkStatus, MissingExportFile, MissingTrack, MissingTracks, PreviewState, UnanalysedTracks, ReferenceStickSettings, RelocateReport, RowDto, ScriptRequest, Tick,
   TreeNode, ViewHandle,
-  SelectionDetails, TrackDetails, TrackLookups,
+  SelectionDetails, TrackDetails, TrackLookups, RenderReport,
 } from "./types";
 import { tauriInvoke } from "./invoke";
 
@@ -243,6 +243,8 @@ async function realBackend(): Promise<Backend> {
             name: "Audio",
             extensions: ["mp3", "m4a", "aac", "flac", "wav", "aiff", "aif", "ogg", "opus"],
           },
+          // A zip's sound files are unpacked and imported (see `zip_import.rs`).
+          { name: "ZIP", extensions: ["zip"] },
         ],
       });
       // Cancelling is a normal outcome, not an error.
@@ -280,6 +282,22 @@ async function realBackend(): Promise<Backend> {
       if (typeof picked !== "string") return null;
       return invoke<number>("export_loop_wav", { track, inMs, outMs, path: picked });
     },
+    renderSet: async (clips, settings, name) => {
+      const { save } = await import("@tauri-apps/plugin-dialog");
+      const ext = settings.format;
+      const picked = await save({
+        title: "Render the set",
+        defaultPath: `${name}.${ext}`,
+        filters: [{ name: ext === "mp3" ? "MP3 (320 kbps)" : "WAV (16-bit)", extensions: [ext] }],
+      });
+      if (typeof picked !== "string") return null;
+      return invoke<RenderReport>("render_set", { clips: [...clips], settings, path: picked });
+    },
+    cancelRender: () => invoke<void>("cancel_render"),
+    plannerPlay: (clips, settings, fromSec) => invoke<void>("planner_play", { clips: [...clips], settings, fromSec }),
+    plannerStop: () => invoke<number | null>("planner_stop"),
+    onPlannerPosition: (listener) => subscribe<{ sec: number; playing: boolean }>("planner:position", listener),
+    onRenderProgress: (listener) => subscribe<{ fraction: number }>("render:progress", (p) => listener(p.fraction)),
     exportPlaylistFile: async (playlistId, name, format) => {
       const { save } = await import("@tauri-apps/plugin-dialog");
       const picked = await save({
@@ -544,6 +562,12 @@ async function realBackend(): Promise<Backend> {
       });
       return typeof picked === "string" ? picked : null;
     },
+    pickZips: async (title) => {
+      const { open } = await import("@tauri-apps/plugin-dialog");
+      const picked = await open({ multiple: true, directory: false, title, filters: [{ name: "ZIP", extensions: ["zip"] }] });
+      if (Array.isArray(picked)) return picked.filter((p): p is string => typeof p === "string");
+      return typeof picked === "string" ? [picked] : [];
+    },
     pickFolder: async (title) => {
       const { open } = await import("@tauri-apps/plugin-dialog");
       const picked = await open({ multiple: false, directory: true, title });
@@ -666,6 +690,10 @@ async function realBackend(): Promise<Backend> {
       setCueColour: (cue, colour) => invoke<void>("set_cue_colour", { cue, colour }),
       setCueComment: (cue, comment) => invoke<void>("set_cue_comment", { cue, comment }),
       deleteCue: (cue) => invoke<void>("delete_cue", { cue }),
+      resetTrackCues: (tracks, scope) => invoke<number>("reset_track_cues", { tracks, scope }),
+      resetTrackAnalysis: (tracks) => invoke<number>("reset_track_analysis", { tracks }),
+      redetectDropCues: (track, options, replace) =>
+        invoke<{ hot: number; memory: number }>("redetect_drop_cues", { track, options: options ?? null, replace }),
       gridEdit: (track, edit, options) =>
         invoke<GridState>("grid_edit", {
           track, edit, fromMs: options?.fromMs ?? null, deck: options?.deck ?? null, options,

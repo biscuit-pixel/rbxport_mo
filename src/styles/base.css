@@ -1,4 +1,5 @@
 @import "./tokens.css";
+@import "./mousn.css";
 @import "./reset.css";
 
 *, *::before, *::after { box-sizing: border-box; }
@@ -29,7 +30,7 @@ body {
    Preferences and Update windows do this) and is not keyboard-reachable, so
    it must not draw the ring — that is the stray blue border around a whole
    pane. */
-:focus-visible:not([tabindex="-1"]) { outline: 1px solid var(--c-accent); outline-offset: -1px; }
+:focus-visible:not([tabindex="-1"]) { outline: 1px solid var(--c-accent); outline-offset: -1px; } /* signal, see mousn.css */
 
 /* Numeric columns line up. */
 .tabular { font-variant-numeric: tabular-nums; }

@@ -317,6 +317,14 @@ pub struct CueDto {
 #[derive(Debug, Clone, Serialize)]
 pub struct RowCueDto(pub char, pub u32, pub Option<String>, pub bool);
 
+/// The eight memory cue colours, as `#RRGGBB`, numbered from 0: pink, red,
+/// orange, yellow, green, aqua, blue, purple. The library stores the number as
+/// it is; an analysis file stores it one higher.
+pub const MEMORY_CUE_CSS: [&str; 8] = [
+    "#E778F1", "#E33122", "#EBA44A", "#F4E458",
+    "#66DD42", "#56BDF3", "#204FEF", "#8B1EEF",
+];
+
 /// `#RRGGBB` for a cue's `ColorTableIndex`, where it has been measured.
 ///
 /// Index 0 is a cue with no colour (a NULL column reads as 0), not the black

@@ -20,7 +20,7 @@
   max-width: calc(100vw - 32px);
   max-height: calc(100vh - 32px);
   overflow: hidden;
-  border-radius: 10px;
+  border-radius: 0;
   background: var(--c-black);
   color: var(--c-icon-on);
   font-size: var(--f-size-pref-label);
@@ -49,7 +49,7 @@
   padding: 24px;
   box-sizing: border-box;
   border: 1px solid var(--c-error);
-  border-radius: 8px;
+  border-radius: 0;
   background: var(--c-error);
   color: var(--c-on-error);
   box-shadow: 0 16px 48px rgb(0 0 0 / 55%);
@@ -280,10 +280,11 @@
   transform: translateY(-50%);
 }
 .toggle:checked { background: var(--c-pref-select); }
-.toggle:checked::after {
-  left: auto;
-  right: calc((var(--s-pref-toggle-h) - var(--s-pref-toggle-knob)) / 2);
-}
+.toggle::after { transition: translate .5s var(--ms-spring, ease), background-color .4s ease; }
+.toggle { transition: background-color .5s ease; }
+/* The knob flies across on the spring: the same distance it had between its
+   two resting places, so the pill's geometry is unchanged. */
+.toggle:checked::after { translate: calc(var(--s-pref-toggle-w) - var(--s-pref-toggle-h)) 0; }
 .toggle:disabled { opacity: .4; }
 
 /* Radio: a grey disc off; a blue ring around a white dot on. */
@@ -421,7 +422,7 @@
   height: var(--s-pref-button-h);
   padding: 0 14px;
   border: 1px solid var(--c-pref-button-border);
-  border-radius: 2px;
+  border-radius: 0;
   background: linear-gradient(var(--c-pref-button-top), var(--c-pref-button-bottom));
   color: var(--c-icon-on);
   font: inherit;
@@ -499,7 +500,7 @@
   height: var(--s-pref-key-badge-h);
   padding: 0 8px;
   box-sizing: border-box;
-  border-radius: 4px;
+  border-radius: 0;
   background: var(--c-pref-key-badge);
   font-size: var(--f-size-pref-badge);
 }
@@ -529,7 +530,7 @@ button.keyBadge:hover { background: var(--c-button-hover, var(--c-raised)); }
 .aboutLinks { display: flex; gap: 8px; margin-top: 4px; }
 .aboutLink {
   border: 0;
-  border-radius: 2px;
+  border-radius: 0;
   padding: 5px 12px;
   background: var(--c-button);
   color: var(--c-text);
@@ -622,7 +623,7 @@ button.keyBadge:hover { background: var(--c-button-hover, var(--c-raised)); }
   padding: 16px;
   margin-bottom: 12px;
   border: 1px solid var(--c-raised);
-  border-radius: 4px;
+  border-radius: 0;
 }
 .linkSummaryStatus { min-width: 0; }
 .linkSummary button { flex-shrink: 0; }
@@ -672,7 +673,7 @@ button.keyBadge:hover { background: var(--c-button-hover, var(--c-raised)); }
   white-space: nowrap;
 }
 .linkBadge { display: block; margin-top: 5px; color: var(--c-accent); font-size: var(--f-size-xs); }
-.linkEmpty { padding: 20px 16px; border: 1px solid var(--c-raised); border-radius: 4px; color: var(--c-text-dim); font-size: var(--f-size-sm); line-height: 1.5; }
+.linkEmpty { padding: 20px 16px; border: 1px solid var(--c-raised); border-radius: 0; color: var(--c-text-dim); font-size: var(--f-size-sm); line-height: 1.5; }
 
 /* Network choices remain native radio controls, with larger pointer targets. */
 .networkInterfaces td { padding-top: 10px; padding-bottom: 10px; }
@@ -688,7 +689,7 @@ button.keyBadge:hover { background: var(--c-button-hover, var(--c-raised)); }
 .linkStatus[data-state="waiting"]::before,
 .linkStatus[data-state="joining"]::before { background: var(--c-label-yellow); }
 .linkStatus[data-state="down"]::before { background: var(--c-error); }
-.linkDevices h4 span { display: inline-block; padding: 2px 7px; border-radius: 10px; background: var(--c-raised); font-size: var(--f-size-sm); }
+.linkDevices h4 span { display: inline-block; padding: 2px 7px; border-radius: 0; background: var(--c-raised); font-size: var(--f-size-sm); }
 .linkEmpty strong { display: block; color: var(--c-text); }
 .linkEmpty p { margin: 6px 0 0; }
 
@@ -711,7 +712,7 @@ button.keyBadge:hover { background: var(--c-button-hover, var(--c-raised)); }
 .updateError { color: var(--c-error); margin: 0 0 12px; }
 
 .updateProgressRow { display: flex; align-items: center; gap: 10px; margin: 10px 0 0; }
-.updateProgress { position: relative; flex: 1; height: 6px; overflow: hidden; border-radius: 3px; background: var(--c-meter-track); }
+.updateProgress { position: relative; flex: 1; height: 6px; overflow: hidden; border-radius: 0; background: var(--c-meter-track); }
 .updateProgressFill { display: block; height: 100%; width: 0; background: var(--c-accent); transition: width 120ms linear; }
 /* No total to measure against: a third of the bar slides back and forth. */
 .updateProgress[data-indeterminate] .updateProgressFill { position: absolute; width: 33%; animation: updateProgressSlide 1.2s ease-in-out infinite alternate; }
@@ -722,7 +723,7 @@ button.keyBadge:hover { background: var(--c-button-hover, var(--c-raised)); }
 .aboutIdentity .aboutName { font-size: 22px; letter-spacing: -0.03em; }
 .aboutIdentity .aboutVersion { font-size: var(--f-size-sm); }
 .aboutLinks { flex-wrap: wrap; }
-.aboutLink { border: 1px solid var(--c-raised); background: transparent; border-radius: 4px; cursor: pointer; }
+.aboutLink { border: 1px solid var(--c-raised); background: transparent; border-radius: 0; cursor: pointer; }
 .aboutLink:focus-visible, .aboutLegal summary:focus-visible { outline: 2px solid var(--c-accent); outline-offset: 3px; }
 .aboutLegal { padding: 0 var(--s-pref-section-pad-x); }
 .aboutLegal details { border-bottom: 1px solid var(--c-raised); }
@@ -738,7 +739,7 @@ button.keyBadge:hover { background: var(--c-button-hover, var(--c-raised)); }
 .aboutUpdateHeader [data-testid="about-version"] { font-variant-numeric: tabular-nums; }
 
 .aboutByline { margin: 8px 0 0; color: var(--c-text-dim); }
-.aboutSocial { display: inline-flex; align-items: center; justify-content: center; width: 36px; height: 36px; padding: 0; border: 1px solid transparent; border-radius: 4px; background: transparent; color: var(--c-text-dim); cursor: pointer; }
+.aboutSocial { display: inline-flex; align-items: center; justify-content: center; width: 36px; height: 36px; padding: 0; border: 1px solid transparent; border-radius: 0; background: transparent; color: var(--c-text-dim); cursor: pointer; }
 .aboutSocial:hover { background: var(--c-raised); color: var(--c-text); }
 .aboutSocial:focus-visible { outline: 2px solid var(--c-accent); outline-offset: 2px; }
 .aboutFoot { padding-bottom: 16px; }

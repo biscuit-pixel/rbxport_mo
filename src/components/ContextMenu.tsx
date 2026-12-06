@@ -37,6 +37,16 @@ export function ContextMenu<A extends string>({
   const submenu = useRef<HTMLDivElement>(null);
   /** Which entry's submenu is open, by label. One at a time, as menus are. */
   const [open, setOpen] = useState<string | null>(null);
+  /**
+   * The pointer's way to a submenu is rarely straight: it crosses the rows
+   * below the entry on the way. Switching away at once closed the submenu
+   * before the pointer got there, so leaving is given a beat, and arriving at
+   * the submenu (which is inside its entry) cancels it.
+   */
+  const closing = useRef<number | null>(null);
+  useEffect(() => () => {
+    if (closing.current !== null) window.clearTimeout(closing.current);
+  }, []);
 
   useEffect(() => {
     // Anything outside, any scroll, any resize, or Escape closes it: a menu
@@ -113,7 +123,19 @@ export function ContextMenu<A extends string>({
             // Hover opens it and moving to another entry closes it, which is
             // what a menu does; the click is for a pointer that arrives
             // without hovering, and for the keyboard.
-            onMouseEnter={() => setOpen(row.items ? row.label : null)}
+            onMouseEnter={() => {
+              if (closing.current !== null) window.clearTimeout(closing.current);
+              closing.current = null;
+              if (row.items) {
+                setOpen(row.label);
+                return;
+              }
+              if (open === null) return;
+              closing.current = window.setTimeout(() => {
+                closing.current = null;
+                setOpen(null);
+              }, 320);
+            }}
           >
             <button
               type="button"

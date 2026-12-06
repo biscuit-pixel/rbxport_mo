@@ -228,7 +228,7 @@
 .actions .select { flex: 1; width: auto; min-width: 0; font-weight: 400; }
 .button {
   border: 1px solid var(--c-raised);
-  border-radius: 2px;
+  border-radius: 0;
   background: var(--c-button);
   color: var(--c-text);
   font: inherit;

@@ -198,6 +198,12 @@ export const LayoutBrowserIcon = (props: IconProps) => (
   </svg>
 );
 
+export const LayoutPlannerIcon = (props: IconProps) => (
+  <svg viewBox="0 0 16 16" aria-hidden focusable="false" {...props}>
+    <path d="M1.5 3.5h7M5 6.5h8M3 9.5h6M8 12.5h6.5" stroke="currentColor" strokeWidth="1.6"/>
+  </svg>
+);
+
 export const LayoutDualIcon = (props: IconProps) => (
   <svg viewBox="0 0 16 16" aria-hidden focusable="false" {...props}>
     <rect x="1.5" y="5.4" width="8.4" height="7.2" fill="none" stroke="currentColor" strokeWidth="1.4"/><rect x="6.1" y="3.4" width="8.4" height="7.2" fill="none" stroke="currentColor" strokeWidth="1.4"/>

@@ -418,9 +418,11 @@ const EditableCell = memo(function EditableCell({
 const TrackRow = memo(function TrackRow({
   row, top, selected, onSelect, onOpen, onDragStart, onDragEnd, index, columns, onRate,
   onComment, onEditField, onEditBlocked, onMenu, keyDisplay, keyChoices, onOpenKeys, previewCues, clickToEdit, tooltips, trafficKey, trafficReach,
-  reorderable, isLocalDrag, dropEdge, onReorderOver, onReorderDrop, startupCache,
+  reorderable, isLocalDrag, dropEdge, onReorderOver, onReorderDrop, startupCache, analysing,
 }: {
   row: RowDto | undefined;
+  /** `running` while the track is being analysed, `waiting` while it is queued. */
+  analysing?: "running" | "waiting" | undefined;
   top: number;
   selected: boolean;
   index: number;
@@ -523,6 +525,7 @@ const TrackRow = memo(function TrackRow({
     <div
       className={styles.row}
       data-selected={selected || undefined}
+      data-analysing={analysing}
       data-even={index % 2 === 1 || undefined}
       style={{ transform: `translate3d(0, ${top}px, 0)` }}
       onMouseDown={(e) => {
@@ -876,6 +879,18 @@ export interface TrackTableProps {
   onSelectedTracks?: (tracks: { id: string; title: string }[]) => void;
   /** Analyse whatever is selected. */
   onAnalyse?: () => void;
+  /** The tracks the analysis queue holds, by state, for the row indicator. */
+  analysing?: ReadonlyMap<string, "running" | "waiting"> | undefined;
+  /** The queue's counts, for the readout beside the Analyse button. */
+  analysisProgress?: { completed: number; total: number } | undefined;
+  /** Analyse (or analyse again) every track of the open list. */
+  onAnalyseList?: (tracks: { id: string; title: string }[]) => void;
+  /** Re-detect the drops of these tracks, replacing their hot and memory cues. */
+  onDetectDrops?: (ids: readonly string[]) => void;
+  /** Remove cues from these tracks. */
+  onResetCues?: (ids: readonly string[], scope: "hot" | "memory" | "all") => void;
+  /** Clear the analysis of these tracks. */
+  onResetAnalysis?: (ids: readonly string[]) => void;
   /** Right-click actions the table cannot do itself. */
   onShowInformation?: (row: RowDto) => void;
   onShowInFinder?: (row: RowDto) => void;
@@ -992,7 +1007,7 @@ export const TrackTable = memo(function TrackTable({
   deckTrackIds = NO_DECKS, onShowCollection, spec, onSortChange, onSelectionChange, onTotalsChange, title, query, onQueryChange, searchRef, searchField = "all", onSearchFieldChange,
   columns, onColumnMove, onColumnResize, onColumnToggle, onColumnAutoSize,
   onColumnAutoSizeAll, onFocusedRow, onDragTracks, dragging = false, onDropTracks, onDropFiles, onDragError, onRate, onComment, onReorder, onRenumber, subBrowser = false, onEditField, onEditBlocked, seed, onFirstRows,
-  libraryGeneration, pendingEdits, pendingRows = 0, onSelectedTracks, onAnalyse,
+  libraryGeneration, pendingEdits, pendingRows = 0, onSelectedTracks, onAnalyse, analysing, analysisProgress, onAnalyseList, onDetectDrops, onResetCues, onResetAnalysis,
   onShowInformation, onShowInFinder, onRemoveFromPlaylist, onRemoveFromHistory, onResetPlayCount,
   onRemoveFromCollection, onAutoRelocate, onRelocate, onConvertMemoryCues, readOnly = false,
   onImportToCollection, onAnalysisLock, onAddToPlaylist, onAddToTagList, onRemoveFromTagList, onExportTrack, onReloadTag,
@@ -2135,6 +2150,40 @@ export const TrackTable = memo(function TrackTable({
           */}
           {view.loading ? title : `${title} (${view.count} Tracks)`}
         </span>
+        {analysisProgress ? (
+          <span className={styles.analyseProgress} role="progressbar" aria-label="Analysis progress"
+            aria-valuemin={0} aria-valuemax={analysisProgress.total} aria-valuenow={analysisProgress.completed}>
+            <span className={styles.analyseProgressBar}>
+              <span style={{ width: `${analysisProgress.total === 0 ? 0 : (analysisProgress.completed / analysisProgress.total) * 100}%` }} />
+            </span>
+            {String(analysisProgress.completed).padStart(3, "0")} / {String(analysisProgress.total).padStart(3, "0")}
+          </span>
+        ) : null}
+        {onAnalyseList ? (
+          <button
+            type="button"
+            className={styles.analyseButton}
+            data-testid="analyse-list"
+            disabled={view.loading || view.count === 0}
+            title={selection.ids.size > 1 ? "Analyse the selected tracks, or analyse them again" : "Analyse every track in this list, or analyse them again"}
+            onClick={() => {
+              if (selection.ids.size > 1 && onAnalyse) {
+                onAnalyse();
+                return;
+              }
+              void view.idsInRange(0, view.count).then((ids) => {
+                const titles = new Map<string, string>();
+                for (let i = 0; i < view.count; i++) {
+                  const row = view.rowAt(i);
+                  if (row) titles.set(row.id, row.title);
+                }
+                onAnalyseList(ids.map((id) => ({ id, title: titles.get(id) ?? id })));
+              });
+            }}
+          >
+            {selection.ids.size > 1 ? `Analyse ${selection.ids.size}` : "Analyse"}
+          </button>
+        ) : null}
         {trafficLight && onTrafficLight ? (
           <div ref={trafficBox} className={styles.trafficBox}>
             <button
@@ -2277,6 +2326,7 @@ export const TrackTable = memo(function TrackTable({
                 onReorderOver={reorderOver}
                 onReorderDrop={reorderDrop}
                 startupCache={seed !== undefined}
+                analysing={row ? analysing?.get(row.id) : undefined}
               />
             );
           })}
@@ -2345,6 +2395,21 @@ export const TrackTable = memo(function TrackTable({
                 break;
               case "analyse":
                 onAnalyse?.();
+                break;
+              case "detectDrops":
+                onDetectDrops?.(ids);
+                break;
+              case "resetHotCues":
+                onResetCues?.(ids, "hot");
+                break;
+              case "resetMemoryCues":
+                onResetCues?.(ids, "memory");
+                break;
+              case "resetAllCues":
+                onResetCues?.(ids, "all");
+                break;
+              case "resetAnalysis":
+                onResetAnalysis?.(ids);
                 break;
               case "showInformation":
                 onShowInformation?.(trackMenu.row);

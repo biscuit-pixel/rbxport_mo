@@ -819,6 +819,12 @@ export function createMockBackend(options: MockOptions = {}): Backend {
   const exportListeners = new Set<(progress: ExportProgress) => void>();
   const exportJobs = new Map<string, ExportProgress>();
   const cancelledExports = new Set<string>();
+  const renderListeners = new Set<(fraction: number) => void>();
+  let renderStopped = false;
+  const plannerListeners = new Set<(position: { sec: number; playing: boolean }) => void>();
+  let plannerRun = 0;
+  let plannerPlaying = false;
+  let plannerAt = () => 0;
   const tellExport = (path: string, state: ExportProgress["state"], done = 0, total = 100) => {
     const progress: ExportProgress = { path, state, done, total, title: "" };
     exportJobs.set(path, progress);
@@ -1305,6 +1311,39 @@ export function createMockBackend(options: MockOptions = {}): Backend {
       }
       found.cue.letter = letter;
       return cuesChanged(found.track, undefined);
+    },
+    resetTrackCues: (tracks, scope) => {
+      let removed = 0;
+      for (const track of tracks) {
+        const list = cuesOf(track);
+        const keep = list.filter((cue) => (scope === "all" ? false : scope === "memory" ? !cue.memory : cue.memory));
+        removed += list.length - keep.length;
+        list.splice(0, list.length, ...keep);
+        void cuesChanged(track, undefined);
+      }
+      return wait(removed);
+    },
+    resetTrackAnalysis: (tracks) => {
+      for (const track of tracks) {
+        const row = all[Number.parseInt(track, 10) - 100000];
+        if (!row) continue;
+        row.analysed = 0;
+        row.bpmX100 = 0;
+        row.key = "";
+        for (const listener of analysisListeners) listener(track);
+      }
+      return wait(tracks.length);
+    },
+    redetectDropCues: (track, _options, replace) => {
+      const list = cuesOf(track);
+      if (replace) list.splice(0, list.length);
+      const drops = [44_100, 132_300];
+      drops.forEach((positionMs, index) => {
+        list.push({ id: `cue-${nextCueId++}`, positionMs, outMs: 0, letter: "ABCDEFGH"[index] ?? "A", memory: false, colour: DEFAULT_CUE_COLOUR });
+        list.push({ id: `cue-${nextCueId++}`, positionMs, outMs: 0, letter: "", memory: true, colour: null });
+      });
+      void cuesChanged(track, undefined);
+      return wait({ hot: drops.length, memory: drops.length });
     },
     deleteCue: (cue) => {
       const found = findCue(cue);
@@ -2811,13 +2850,16 @@ export function createMockBackend(options: MockOptions = {}): Backend {
     // before an earlier one.
     // `copy` names it as the real backend does beside a clash: "<name> (1)".
     importFolderPlaylist: async (path, parent, replace, given, copy) => {
-      const name = path.split(/[\\/]/).filter(Boolean).pop() ?? "";
+      const leaf = path.split(/[\\/]/).filter(Boolean).pop() ?? "";
+      // A zip is a folder of sound that is named after it, without `.zip`.
+      const zip = /\.zip$/i.test(leaf);
+      const name = zip ? leaf.replace(/\.zip$/i, "") : leaf;
       const report = {
         name, renamed: null, replaced: null, playlist: null, conflict: null, folder: false, imported: 0, skipped: [],
         tracks: [],
         existing: 0, at: given ?? null,
       };
-      if (!name || /\.[a-z0-9]+$/i.test(name)) return wait(report);
+      if (!name || (!zip && /\.[a-z0-9]+$/i.test(name))) return wait(report);
       const siblings = childrenOf(parent);
       let at = given ?? siblings.length;
       const clash = siblings.find((n) => n.name === name);
@@ -2929,6 +2971,48 @@ export function createMockBackend(options: MockOptions = {}): Backend {
       return wait({ ...report, folder: true, playlist: made, at, renamed: listName === name ? null : listName, replaced });
     },
     exportLoopWav: () => wait(null),
+    // The browser preview has no audio engine: a short pretend render, so the
+    // dialog's progress and report can be seen.
+    renderSet: async (clips) => {
+      renderStopped = false;
+      for (let i = 1; i <= 20; i++) {
+        await new Promise((resolve) => setTimeout(resolve, 60));
+        if (renderStopped) throw Object.assign(new Error("Render stopped."), { kind: "cancelled" });
+        for (const listener of renderListeners) listener(i / 20);
+      }
+      const end = clips.reduce((m, c) => Math.max(m, c.startSec + (c.toSec - c.fromSec) / c.ratio), 0);
+      return { seconds: end, bytes: Math.round(end * 40_000), peakDb: -0.3, compressionDb: -2.4, skipped: [] };
+    },
+    cancelRender: () => { renderStopped = true; return Promise.resolve(); },
+    // No audio in the browser preview: the playhead runs on a timer.
+    plannerPlay: (clips, _settings, fromSec) => {
+      const end = clips.reduce((m, c) => Math.max(m, c.startSec + (c.toSec - c.fromSec) / c.ratio), 0);
+      const began = performance.now() - fromSec * 1000;
+      const run = ++plannerRun;
+      plannerPlaying = true;
+      // Only while "playing", so it costs nothing idle.
+      const tick = () => {
+        if (run !== plannerRun) return;
+        const sec = (performance.now() - began) / 1000;
+        const playing = sec < end;
+        for (const listener of plannerListeners) listener({ sec: Math.min(sec, end), playing });
+        if (playing) requestAnimationFrame(tick);
+        else plannerPlaying = false;
+      };
+      requestAnimationFrame(tick);
+      plannerAt = () => (performance.now() - began) / 1000;
+      return Promise.resolve();
+    },
+    plannerStop: () => {
+      plannerRun++;
+      if (!plannerPlaying) return Promise.resolve(null);
+      plannerPlaying = false;
+      const sec = plannerAt();
+      for (const listener of plannerListeners) listener({ sec, playing: false });
+      return Promise.resolve(sec);
+    },
+    onPlannerPosition: (listener) => { plannerListeners.add(listener); return () => { plannerListeners.delete(listener); }; },
+    onRenderProgress: (listener) => { renderListeners.add(listener); return () => { renderListeners.delete(listener); }; },
     importItunes: () => wait(null),
     itunesDefaultLibrary: () => wait({
       path: "/Users/dj/Music/Music/Library.xml",
@@ -3072,6 +3156,7 @@ export function createMockBackend(options: MockOptions = {}): Backend {
     // No dialogs in a browser: the folder is a fixed one, so the search
     // folders list can be driven end to end.
     pickFolder: () => wait("/Users/mock/Music/Moved"),
+    pickZips: () => wait(["/Users/mock/Downloads/Mock Pack.zip"]),
     pickImage: () => wait("/Users/mock/Pictures/cover.jpg"),
     // No windows in a browser: the shell draws the Preferences over itself,
     // and its resets are its own to do.

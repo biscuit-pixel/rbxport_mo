@@ -812,8 +812,64 @@ fn device_row(mount: &Path, track: &device::Track, at: usize) -> DeviceRow {
         rating: track.rating,
         color: track.color,
         analysed: !track.analysis_path.is_empty(),
+        analysis: if track.analysis_path.is_empty() { PathBuf::new() } else { mount.join(track.analysis_path.trim_start_matches('/')) },
         has_artwork: !track.artwork_path.is_empty(),
     }
+}
+
+/// A stick track's cues, from the `.EXT` beside its `.DAT`: what rekordbox
+/// reads, and so what the stick shows on a player. Empty when the file is
+/// missing or has none.
+fn stick_cues(dat: &Path) -> Vec<rbl_anlz::CueEntry> {
+    rbl_anlz::Anlz::read(&rbl_anlz::sibling(dat, "EXT")).map(|file| file.cue_entries()).unwrap_or_default()
+}
+
+/// The cues of a stick track for a row of the list: its hot cues with their
+/// colours, and the positions of its memory cues.
+fn row_cues(dat: &Path) -> (Vec<crate::dto::RowCueDto>, Vec<u32>) {
+    if dat.as_os_str().is_empty() {
+        return (Vec::new(), Vec::new());
+    }
+    let mut hot = Vec::new();
+    let mut memory = Vec::new();
+    for cue in stick_cues(dat) {
+        if cue.hot_cue == 0 {
+            memory.push(cue.time_ms);
+        } else {
+            let letter = char::from(b'A' + u8::try_from(cue.hot_cue - 1).unwrap_or(0).min(25));
+            let colour = cue.color_code.and_then(crate::dto::cue_colour_css);
+            hot.push(crate::dto::RowCueDto(letter, cue.time_ms, colour, cue.kind == 2));
+        }
+    }
+    hot.sort_by_key(|c| c.1);
+    memory.sort_unstable();
+    (hot, memory)
+}
+
+/// A stick track's cues for the deck, as the library's tracks give them. A cue
+/// on a stick cannot be edited from here, so none has an id.
+pub(crate) fn stick_cue_dtos(dat: &Path) -> Vec<crate::dto::CueDto> {
+    stick_cues(dat)
+        .into_iter()
+        .map(|cue| {
+            let memory = cue.hot_cue == 0;
+            crate::dto::CueDto {
+                comment: cue.comment.clone().unwrap_or_default(),
+                id: String::new(),
+                position_ms: cue.time_ms,
+                out_ms: if cue.kind == 2 { cue.loop_time_ms } else { 0 },
+                letter: if memory { String::new() } else { char::from(b'A' + u8::try_from(cue.hot_cue - 1).unwrap_or(0).min(25)).to_string() },
+                memory,
+                active_loop: false,
+                colour: if memory {
+                    // The file counts the memory colours from 1, the library from 0.
+                    usize::from(cue.color_id).checked_sub(1).and_then(|i| crate::dto::MEMORY_CUE_CSS.get(i)).map(|c| (*c).to_owned())
+                } else {
+                    cue.color_code.and_then(crate::dto::cue_colour_css)
+                },
+            }
+        })
+        .collect()
 }
 
 /// A stick track's row id with what its library names beside the audio.
@@ -847,6 +903,7 @@ pub fn ids_in_range(view: &DeviceView, from: u32, to: u32) -> Vec<String> {
 }
 
 fn row_dto(row: &DeviceRow) -> RowDto {
+    let (hot_cues, memory_cues) = row_cues(&row.analysis);
     RowDto {
         id: rbl_index::folder::loose_id(&row.path),
         track_no: row.position,
@@ -863,8 +920,8 @@ fn row_dto(row: &DeviceRow) -> RowDto {
         analysed: u8::from(row.analysed),
         date_added: row.date_added.clone(),
         release_date: String::new(),
-        hot_cues: Vec::new(),
-        memory_cues: Vec::new(),
+        hot_cues,
+        memory_cues,
         artwork_hue: 0,
         has_artwork: row.has_artwork,
         file_name: row.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
@@ -1645,5 +1702,36 @@ mod tests {
         assert_eq!(page.iter().map(|r| (r.title.as_str(), r.track_no)).collect::<Vec<_>>(), [("Track 2", 2), ("Track 1", 1)]);
         assert_eq!(ids_in_range(&view, 1, 0), vec![page[0].id.clone(), page[1].id.clone()]);
         assert!(fetch_rows(&view, 0, MAX_ROWS + 1).is_err());
+    }
+
+    /// A track on a stick shows its cues in the list and on the deck: they are
+    /// in its analysis file, where rekordbox reads them (they were empty before).
+    #[test]
+    fn a_stick_tracks_cues_are_read_from_its_analysis_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let dat = dir.path().join("ANLZ0000.DAT");
+        let cues = [
+            rbl_anlz::cues::ExportCue { kind: 2, time_ms: 22_000, color_code: 8, ..Default::default() },
+            rbl_anlz::cues::ExportCue { kind: 0, time_ms: 10_000, color_id: 6, ..Default::default() },
+            rbl_anlz::cues::ExportCue { kind: 0, time_ms: 30_000, ..Default::default() },
+        ];
+        let ext = rbl_anlz::write::render(&[], &rbl_anlz::cues::sections(&cues, true));
+        std::fs::write(dir.path().join("ANLZ0000.EXT"), ext).unwrap();
+
+        let (hot, memory) = row_cues(&dat);
+        assert_eq!(hot.len(), 1);
+        assert_eq!((hot[0].0, hot[0].1, hot[0].2.as_deref(), hot[0].3), ('B', 22_000, Some("#45ACDB"), false));
+        assert_eq!(memory, vec![10_000, 30_000]);
+
+        let deck = stick_cue_dtos(&dat);
+        assert_eq!(deck.len(), 3);
+        let aqua = deck.iter().find(|c| c.position_ms == 10_000).unwrap();
+        assert!(aqua.memory);
+        assert_eq!(aqua.colour.as_deref(), Some("#56BDF3"), "file colour 6 is aqua");
+        assert_eq!(deck.iter().find(|c| c.position_ms == 30_000).unwrap().colour, None);
+        // No analysis file, or none named: no cues, and no failure.
+        let (none_hot, none_memory) = row_cues(Path::new(""));
+        assert!(none_hot.is_empty() && none_memory.is_empty());
+        assert!(stick_cue_dtos(&dir.path().join("missing.DAT")).is_empty());
     }
 }

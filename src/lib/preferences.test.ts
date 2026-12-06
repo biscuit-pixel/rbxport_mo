@@ -256,3 +256,19 @@ describe("browseListVars", () => {
     expect(vars["--browse-weight"]).toBe(400);
   });
 });
+
+it("keeps drop cues off unless asked for, and ignores a non-boolean", () => {
+  expect(DEFAULT_PREFERENCES.analysis.dropCues).toBe(false);
+  expect(sanitisePreferences({ analysis: { dropCues: "yes" } }).analysis.dropCues).toBe(false);
+  expect(sanitisePreferences({ analysis: { dropCues: true } }).analysis.dropCues).toBe(true);
+});
+
+it("keeps the drop cue options in range and falls back to the defaults", () => {
+  expect(DEFAULT_PREFERENCES.analysis.dropOptions).toEqual({
+    sensitivity: "normal", memoryEveryBars: 16, cuesBefore: 2, beforeSpacingBars: 16, hotCues: 4, memoryOnDrops: true,
+  });
+  const kept = sanitisePreferences({ analysis: { dropOptions: { sensitivity: "high", memoryEveryBars: 8, cuesBefore: 3, beforeSpacingBars: 8, hotCues: 6, memoryOnDrops: false } } });
+  expect(kept.analysis.dropOptions).toEqual({ sensitivity: "high", memoryEveryBars: 8, cuesBefore: 3, beforeSpacingBars: 8, hotCues: 6, memoryOnDrops: false });
+  const bad = sanitisePreferences({ analysis: { dropOptions: { sensitivity: "extreme", memoryEveryBars: -3, hotCues: 99, memoryOnDrops: "no" } } });
+  expect(bad.analysis.dropOptions).toEqual(DEFAULT_PREFERENCES.analysis.dropOptions);
+});

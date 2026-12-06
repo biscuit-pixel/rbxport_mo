@@ -28,7 +28,7 @@
   flex: none;
   padding: 0;
   border: 1px solid var(--c-rail-box);
-  border-radius: 1.5px;
+  border-radius: 0;
   background: none;
   color: var(--c-icon-on);
   cursor: default;

@@ -444,7 +444,7 @@
   height: var(--s-info-artwork-btn-h);
   padding: 0;
   border: 0;
-  border-radius: 2px;
+  border-radius: 0;
   background: var(--c-info-button);
   color: var(--c-black);
   display: flex;
@@ -465,7 +465,7 @@
 }
 .tag {
   border: 0;
-  border-radius: 2px;
+  border-radius: 0;
   padding: 2px 8px;
   background: var(--c-info-field);
   color: var(--c-info-form-text);

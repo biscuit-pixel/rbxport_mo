@@ -258,6 +258,37 @@ impl Output {
     }
 }
 
+/// A new 44.1 kHz stereo file written a block at a time: 16-bit WAV or AIFF,
+/// or 320 kbps MP3. What a rendered set is written with.
+pub struct AudioWriter {
+    output: Output,
+    left: Vec<f32>,
+    right: Vec<f32>,
+}
+
+impl AudioWriter {
+    /// Creates `path`, which must not exist yet.
+    pub fn create(path: &Path, format: Format) -> Result<Self> {
+        Ok(Self { output: Output::new(path, format)?, left: Vec::new(), right: Vec::new() })
+    }
+
+    /// Appends interleaved stereo.
+    pub fn write_interleaved(&mut self, interleaved: &[f32]) -> Result<()> {
+        self.left.clear();
+        self.right.clear();
+        for frame in interleaved.chunks_exact(2) {
+            self.left.push(frame[0]);
+            self.right.push(frame[1]);
+        }
+        self.output.write(&self.left, &self.right)
+    }
+
+    /// Finishes the headers and flushes; returns the file's size in bytes.
+    pub fn finish(self) -> Result<u64> {
+        self.output.finish()
+    }
+}
+
 /// Decode in bounded packets, resample with an anti-aliasing filter, and
 /// encode to a new staging file. Any decode failure aborts publication.
 /// Mono is duplicated to stereo; unsupported surround layouts are refused.

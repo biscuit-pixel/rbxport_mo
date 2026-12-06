@@ -92,7 +92,7 @@
   margin-right: 6px;
   padding: 0;
   border: 0;
-  border-radius: 2px;
+  border-radius: 0;
   background: transparent;
   color: var(--c-text);
   cursor: pointer;
@@ -130,7 +130,7 @@
   box-sizing: border-box;
   height: 18px;
   border: 1px solid var(--c-accent);
-  border-radius: 2px;
+  border-radius: 0;
   padding: 0 3px;
   background: var(--c-field);
   color: var(--c-text);

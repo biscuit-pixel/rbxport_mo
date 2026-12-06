@@ -284,8 +284,12 @@ pub fn track_extras(conn: &Connection, ids: &[String]) -> Result<HashMap<String,
                         kind,
                         time_ms,
                         loop_time_ms: loop_end(time_ms, end, beats, bpm_x100),
+                        // The library numbers a memory cue's eight colours from 0
+                        // (255 is none); the analysis file numbers them from 1 and
+                        // keeps 0 for none, as rekordbox writes it (`SavUsbCueExt`
+                        // reads "the memory cue colour + 1").
                         color_id: if kind == 0 {
-                            u8::try_from(color).ok().filter(|c| *c != 255).unwrap_or(0)
+                            u8::try_from(color).ok().filter(|c| *c <= 7).map_or(0, |c| c + 1)
                         } else {
                             0
                         },

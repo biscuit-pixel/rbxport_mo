@@ -35,6 +35,8 @@ describe("TRACK_MENU", () => {
       "Load",
       "Import To Collection",
       "Analyze Track",
+      "Re-detect Drops",
+      "Reset",
       "Analysis Lock",
       "Add To Playlist",
       "Add To Tag List",
@@ -63,6 +65,7 @@ describe("TRACK_MENU", () => {
     const arrows = entriesOf(TRACK_MENU).filter((e) => e.submenu).map((e) => e.label);
     expect(arrows).toEqual([
       "Load",
+      "Reset",
       "Analysis Lock",
       "Add To Playlist",
       "Track Type",
@@ -110,7 +113,19 @@ describe("treeMenu", () => {
       "Create New Playlist",
       "Create New Intelligent Playlist",
       "Create New Folder",
+      "Import ZIP as Playlist…",
     ]);
+  });
+
+  it("offers Import ZIP as Playlist… where a playlist can be made, and greys it while the library is held", () => {
+    for (const kind of ["collection", "folder"] as const) {
+      const row = entriesOf(treeMenu(kind)).find((e) => e.action === "importZip");
+      expect(row?.label, kind).toBe("Import ZIP as Playlist…");
+      expect(enabled(row!, OPEN), kind).toBe(true);
+      expect(enabled(row!, { ...OPEN, readOnly: true }), kind).toBe(false);
+    }
+    // A playlist holds tracks, not other playlists: no row there.
+    expect(entriesOf(treeMenu("playlist")).some((e) => e.action === "importZip")).toBe(false);
   });
 
   it("is rekordbox's own list over a playlist, in its own order, less the cloud", () => {
@@ -211,6 +226,7 @@ describe("treeMenu", () => {
       "Create New Playlist",
       "Create New Intelligent Playlist",
       "Create New Folder",
+      "Import ZIP as Playlist…",
       "Playlist display setting",
       "Rename Folder",
       "Delete Folder",
@@ -309,7 +325,7 @@ describe("the Explorer's track menu, against rekordbox's", () => {
       "Track information",
     ],
     imported: [
-      "Analyze Track", "Analysis Lock", "Add To Playlist", "Add To Tag List", "Reload Tag",
+      "Analyze Track", "Re-detect Drops", "Reset", "Analysis Lock", "Add To Playlist", "Add To Tag List", "Reload Tag",
       "Get Info from iTunes", "Export Track", "Auto Load Hot Cue", "Reset DJ Play Count",
       "Remove from Collection", "Show information", "Show in Finder", "Track information",
     ],
@@ -328,7 +344,7 @@ describe("the Explorer's track menu, against rekordbox's", () => {
 
   it("draws rekordbox's rows, with no Convert Memory Cues to Hot Cues", () => {
     expect(entriesOf(rows).map((e) => e.label)).toEqual([
-      "Load", "Import To Collection", "Analyze Track", "Analysis Lock", "Add To Playlist", "Add To Tag List",
+      "Load", "Import To Collection", "Analyze Track", "Re-detect Drops", "Reset", "Analysis Lock", "Add To Playlist", "Add To Tag List",
       "Reload Tag", "Get Info from iTunes", "Track Type", "Export Track", "Auto Load Hot Cue",
       "Reset DJ Play Count", "Add New Analysis Data", "Remove from Playlist", "Remove from Collection",
       "Remove from History", "Show information", "Show in Finder", "Track information",

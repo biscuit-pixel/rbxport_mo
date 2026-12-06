@@ -3029,10 +3029,12 @@ pub async fn track_cues(
     let library = state.library()?;
     let cue_state = Arc::clone(&state);
     blocking("track_cues", move || {
-        const MEMORY_CSS: [&str; 8] = [
-            "#E778F1", "#E33122", "#EBA44A", "#F4E458",
-            "#66DD42", "#56BDF3", "#204FEF", "#8B1EEF",
-        ];
+        use crate::dto::MEMORY_CUE_CSS as MEMORY_CSS;
+        // A track on a USB stick has no row in the library: its cues are in its
+        // analysis file on the stick, which is where rekordbox reads them.
+        if let Some(assets) = cue_state.device_assets(&track) {
+            return Ok(assets.analysis_dat().map(|dat| crate::device_library::stick_cue_dtos(&dat)).unwrap_or_default());
+        }
         let Some(row) = library.row_of(&track) else { return Ok(Vec::new()) };
         // Rekordbox may have added cues since the library snapshot was built.
         // Refresh this track before reading its comments and colours so the
@@ -3202,6 +3204,14 @@ fn expand_import_paths(paths: &[String]) -> Vec<std::path::PathBuf> {
     let mut budget = rbl_db::import::WalkBudget::new(IMPORT_MAX_DEPTH, IMPORT_MAX_ENTRIES);
     for path in paths {
         let path = std::path::Path::new(path);
+        // A zip is unpacked and its sound files are what is imported.
+        if crate::zip_import::is_zip(path) {
+            match crate::zip_import::extract_audio(path, &crate::zip_import::extraction_root()) {
+                Ok(unpacked) => files.extend(unpacked.files),
+                Err(e) => tracing::warn!(zip = %path.display(), error = %e.message, "could not unpack a zip"),
+            }
+            continue;
+        }
         // Anything that is not a directory is imported exactly as chosen.
         if !path.is_dir() {
             files.push(path.to_path_buf());
@@ -3335,18 +3345,27 @@ pub async fn import_folder_playlist<R: tauri::Runtime>(
 ) -> AppResult<FolderPlaylistDto> {
     let writing = Arc::clone(&state);
     let report = blocking("import_folder_playlist", move || {
-        let dir = std::path::PathBuf::from(&path);
-        let name = dir
+        let mut dir = std::path::PathBuf::from(&path);
+        let mut name = dir
             .file_name()
             .map(|name| name.to_string_lossy().into_owned())
             .unwrap_or_default();
+        // A zip is unpacked to a folder of its own and imported as one: the
+        // playlist takes the zip's name, without `.zip`.
+        let mut unpacked_files = None;
+        if crate::zip_import::is_zip(&dir) {
+            let unpacked = crate::zip_import::extract_audio(&dir, &crate::zip_import::extraction_root())?;
+            name = unpacked.name;
+            unpacked_files = Some(unpacked.files);
+            dir = unpacked.dir;
+        }
         let mut report = FolderPlaylistDto {
             name: name.clone(),
             renamed: None,
             replaced: None,
             playlist: None,
             conflict: None,
-            folder: dir.is_dir(),
+            folder: dir.is_dir() || unpacked_files.is_some(),
             imported: 0,
             skipped: Vec::new(),
             tracks: Vec::new(),
@@ -3356,8 +3375,10 @@ pub async fn import_folder_playlist<R: tauri::Runtime>(
         if !report.folder || name.is_empty() {
             return Ok(report);
         }
-        let mut budget = rbl_db::import::WalkBudget::new(IMPORT_MAX_DEPTH, IMPORT_MAX_ENTRIES);
-        let files = rbl_db::import::audio_files_in(&dir, &mut budget);
+        let files = unpacked_files.unwrap_or_else(|| {
+            let mut budget = rbl_db::import::WalkBudget::new(IMPORT_MAX_DEPTH, IMPORT_MAX_ENTRIES);
+            rbl_db::import::audio_files_in(&dir, &mut budget)
+        });
         // Held from the write to the history entry, so no Undo runs between.
         let _gate = writing.edit_gate.lock();
         let mut outcome = writing

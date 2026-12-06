@@ -29,13 +29,26 @@ use crate::state::AppState;
 /// they stop — so the rest of a longer file is decoded too, but streamed:
 /// folded into the waveform as it goes, with the grid carried on at the
 /// last tempo (see [`analyse_file`]).
-const DECODE_CAP_SECS: f64 = 1800.0;
+pub(crate) const DECODE_CAP_SECS: f64 = 1800.0;
 
 /// How near an existing memory cue has to be to the first beat to count as
 /// one already there. Re-analysing with the same settings places the first
 /// beat on the same millisecond, so this only absorbs rounding; a beat that
 /// moved further is a new place and gets its own cue.
 const FIRST_BEAT_CUE_TOLERANCE_MS: u32 = 5;
+
+/// How near an existing cue has to be to a planned drop cue to count as the
+/// same place. Looser than the first-beat tolerance: a DJ's hand-set cue
+/// lands a little off the bar line.
+const DROP_CUE_TOLERANCE_MS: u32 = 250;
+
+/// The memory cue colour of a drop: aqua. The library numbers rekordbox's eight
+/// memory colours from 0 (pink, red, orange, yellow, green, aqua, blue, purple),
+/// so aqua is 5; the analysis files on a stick count from 1 and write it as 6.
+const DROP_MEMORY_COLOUR: u8 = 5;
+
+/// `djmdCue.Kind` of hot cues A to H, in slot order.
+const HOT_CUE_KINDS: [u8; 8] = [1, 2, 3, 5, 6, 7, 8, 9];
 
 /// How often a deck watching a track being analysed is shown the waveform
 /// so far. A five-minute file decodes in about a fifth of a second in a
@@ -52,6 +65,58 @@ pub(crate) struct Drawing<'a> {
     pub length_secs: Option<f64>,
 }
 
+/// How sure the detector has to be before it calls a rise in the bass a drop.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DropSensitivity {
+    Low,
+    Normal,
+    High,
+}
+
+/// What the drop pass looks for and which cues it sets, from Preferences.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct DropOptions {
+    pub sensitivity: DropSensitivity,
+    /// A memory cue every this many bars from the first downbeat; 0 for none.
+    pub memory_every_bars: u32,
+    /// Memory cues ahead of each drop, for the build-up; 0 for none.
+    pub cues_before: u32,
+    /// Bars between them: 2 cues at 16 bars are at 16 and 32 bars before the drop.
+    pub before_spacing_bars: u32,
+    /// Most hot cues per track, 1 to 8.
+    pub hot_cues: u8,
+    /// A memory cue on each hot cue as well.
+    pub memory_on_drops: bool,
+}
+
+impl Default for DropOptions {
+    fn default() -> Self {
+        Self { sensitivity: DropSensitivity::Normal, memory_every_bars: 16, cues_before: 2, before_spacing_bars: 16, hot_cues: 4, memory_on_drops: true }
+    }
+}
+
+impl DropOptions {
+    pub(crate) fn detect(self) -> rbl_analysis::drops::DetectOptions {
+        rbl_analysis::drops::DetectOptions::sensitivity(match self.sensitivity {
+            DropSensitivity::Low => "low",
+            DropSensitivity::Normal => "normal",
+            DropSensitivity::High => "high",
+        })
+    }
+
+    pub(crate) fn plan(self) -> rbl_analysis::drops::PlanOptions {
+        rbl_analysis::drops::PlanOptions {
+            memory_every_bars: self.memory_every_bars as usize,
+            cues_before: self.cues_before as usize,
+            before_spacing_bars: self.before_spacing_bars as usize,
+            hot_cues: usize::from(self.hot_cues).clamp(1, rbl_analysis::drops::MAX_HOT_CUES),
+            memory_on_drops: self.memory_on_drops,
+        }
+    }
+}
+
 /// Per-batch choices from the Analysis Setting dialog. Missing settings
 /// preserve the defaults used by imports and older callers.
 #[derive(Debug, Clone, Copy, serde::Deserialize)]
@@ -66,11 +131,18 @@ pub struct AnalysisSettings {
     /// Add a memory cue on the first beat of the new grid, unless one is
     /// already there. Only a BPM / Grid pass has a grid to place it on.
     pub first_beat_cue: bool,
+    /// Find the track's drops and set a hot cue on each (A to D, into free
+    /// slots), a memory cue every 16 bars from the first downbeat and a
+    /// memory cue on each drop. Existing cues are left as they are. Only a
+    /// BPM / Grid pass has a grid to place them on.
+    pub drop_cues: bool,
+    /// What the drop pass looks for and which cues it sets.
+    pub drop_options: DropOptions,
 }
 
 impl Default for AnalysisSettings {
     fn default() -> Self {
-        Self { bpm_grid: true, key: true, high_precision: true, min_bpm: 70.0, max_bpm: 180.0, first_beat_cue: false }
+        Self { bpm_grid: true, key: true, high_precision: true, min_bpm: 70.0, max_bpm: 180.0, first_beat_cue: false, drop_cues: false, drop_options: DropOptions::default() }
     }
 }
 
@@ -84,6 +156,7 @@ impl AnalysisSettings {
             return Err(AppError::new(ErrorKind::Malformed, "Choose a valid BPM range between 40 and 300."));
         }
         let mut options = preset.options();
+        options.drops = (self.drop_cues && self.bpm_grid).then(|| self.drop_options.detect());
         options.tempo.min_bpm = self.min_bpm;
         options.tempo.max_bpm = self.max_bpm;
         options.tempo.placement = if self.high_precision {
@@ -115,6 +188,9 @@ pub struct AnalysisResultDto {
     /// command can tell decks showing the track to refetch its cues.
     #[serde(skip)]
     pub added_first_beat_cue: bool,
+    /// How many hot and memory cues the drop pass added.
+    #[serde(skip)]
+    pub added_drop_cues: u32,
     /// The key this pass found, for "Write the value to the ID3 tag"; `None`
     /// when it found none or did not look.
     #[serde(skip)]
@@ -193,7 +269,7 @@ pub async fn analyse_track<R: tauri::Runtime>(
     // The track's id, well inside the 1 KB event cap: a deck showing the
     // track redraws its waveform and grid from the new files.
     let _ = tauri::Emitter::emit(&app, "analysis:changed", &result.track_id);
-    if result.added_first_beat_cue {
+    if result.added_first_beat_cue || result.added_drop_cues > 0 {
         let _ = tauri::Emitter::emit(&app, "cues:changed", &result.track_id);
     }
     Ok(result)
@@ -202,7 +278,7 @@ pub async fn analyse_track<R: tauri::Runtime>(
 /// The whole job, apart from the event: what the command runs on a worker
 /// thread, and what the tests run directly.
 #[allow(clippy::too_many_arguments, reason = "the command's inputs, passed through to one worker")]
-fn analyse_and_save(
+pub(crate) fn analyse_and_save(
     state: &AppState,
     library: &rbl_index::Library,
     share: &std::path::Path,
@@ -302,6 +378,12 @@ fn analyse_and_save(
         _ => false,
     };
 
+    let added_drop_cues = if settings.drop_cues {
+        add_drop_cues(state, library, track_id, &beats, &analysis.drops, duration_secs, &settings.drop_options)?
+    } else {
+        0
+    };
+
     Ok(AnalysisResultDto {
         track_id: track_id.to_owned(),
         analysed: u8::try_from(rbl_db::write::ANALYSED_BY_THIS_APP).unwrap_or(u8::MAX),
@@ -313,6 +395,7 @@ fn analyse_and_save(
         elapsed_ms: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
         analysis_path: relative,
         added_first_beat_cue,
+        added_drop_cues,
         detected_key: found_key,
     })
 }
@@ -321,7 +404,7 @@ fn detected(key: &rbl_analysis::key::MusicalKey) -> crate::key_tag::DetectedKey 
     crate::key_tag::DetectedKey { classic: key.name.clone(), camelot: key.camelot() }
 }
 
-fn decode_error(e: &rbl_audio::AudioError) -> AppError {
+pub(crate) fn decode_error(e: &rbl_audio::AudioError) -> AppError {
     AppError::new(ErrorKind::Malformed, "That file could not be decoded.").with_detail(e.to_string())
 }
 
@@ -441,6 +524,120 @@ fn add_first_beat_cue(
     Ok(true)
 }
 
+/// [`add_drop_cues`], resolving to how many hot and how many memory cues it added.
+pub(crate) fn add_drop_cues_counted(
+    state: &AppState,
+    library: &rbl_index::Library,
+    track_id: &str,
+    beats: &[rbl_anlz::Beat],
+    drops: &[rbl_analysis::drops::Drop],
+    duration_secs: f64,
+    options: &DropOptions,
+) -> AppResult<(u32, u32)> {
+    let cues = || library.row_of(track_id).map(|row| library.cues_of(row)).unwrap_or_default();
+    let count = |cues: &[rbl_index::Cue], memory: bool| {
+        u32::try_from(cues.iter().filter(|c| c.is_memory() == memory).count()).unwrap_or(u32::MAX)
+    };
+    let before = cues();
+    add_drop_cues(state, library, track_id, beats, drops, duration_secs, options)?;
+    let after = cues();
+    Ok((
+        count(&after, false).saturating_sub(count(&before, false)),
+        count(&after, true).saturating_sub(count(&before, true)),
+    ))
+}
+
+/// Sets the cues for the track's drops: hot cues in the free slots A to D, a
+/// memory cue every 16 bars and one on each drop. Resolves to how many cues
+/// were added.
+///
+/// Runs after the analysis is published, so a refusal leaves the new grid in
+/// place and says only the cues are missing.
+pub(crate) fn add_drop_cues(
+    state: &AppState,
+    library: &rbl_index::Library,
+    track_id: &str,
+    beats: &[rbl_anlz::Beat],
+    drops: &[rbl_analysis::drops::Drop],
+    duration_secs: f64,
+    options: &DropOptions,
+) -> AppResult<u32> {
+    let Some(row) = library.row_of(track_id) else { return Ok(0) };
+    let grid: Vec<rbl_analysis::Beat> = beats
+        .iter()
+        .map(|b| rbl_analysis::Beat { beat_number: b.beat_number, tempo_x100: b.tempo_x100, time_ms: b.time_ms })
+        .collect();
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "a track length in milliseconds, far inside u32")]
+    let duration_ms = (duration_secs * 1000.0) as u32;
+    let plan = rbl_analysis::drops::plan_cues_with(&grid, drops, duration_ms, &options.plan());
+    let wanted = new_drop_cues(&library.cues_of(row), &plan);
+    if wanted.is_empty() {
+        return Ok(0);
+    }
+    let count = u32::try_from(wanted.len()).unwrap_or(u32::MAX);
+    state
+        .write_then(
+            |writer| {
+                for &(kind, position_ms) in &wanted {
+                    let cue = writer.add_cue(track_id, kind, position_ms)?;
+                    // The memory cue on a drop is coloured aqua, as a DJ marks
+                    // drops in rekordbox, so a drop reads at a glance among the
+                    // plain memory cues of the phrases.
+                    if kind == rbl_index::Cue::MEMORY && plan.hot.contains(&position_ms) {
+                        writer.set_cue_colour(&cue, Some(DROP_MEMORY_COLOUR))?;
+                    }
+                }
+                Ok(())
+            },
+            |db, ()| rbl_index::reload_cues_of(db, library, track_id).map_err(rbl_db::DbError::from),
+        )
+        .map_err(|e| {
+            let cause = write_error(e);
+            AppError::new(cause.kind, "The analysis was saved, but the drop cues could not be added.")
+                .with_detail(cause.message)
+        })?;
+    Ok(count)
+}
+
+/// The `(kind, position)` of each cue `plan` adds to a track that already
+/// has `existing`: drops go to the free hot cue slots in order, none lands on
+/// a hot cue already near it, and a memory cue is skipped where one is.
+fn new_drop_cues(existing: &[rbl_index::Cue], plan: &rbl_analysis::drops::CuePlan) -> Vec<(u8, u32)> {
+    let near = |cue: &rbl_index::Cue, ms: u32| cue.position_ms.abs_diff(ms) <= DROP_CUE_TOLERANCE_MS;
+    let mut free = HOT_CUE_KINDS.iter().copied().filter(|&kind| !existing.iter().any(|c| c.kind == kind));
+    let mut out = Vec::new();
+    let mut hot_placed = Vec::new();
+    for &ms in &plan.hot {
+        if existing.iter().any(|c| !c.is_memory() && near(c, ms)) {
+            continue;
+        }
+        let Some(kind) = free.next() else { break };
+        out.push((kind, ms));
+        hot_placed.push(ms);
+    }
+    // A memory cue on each hot cue placed, and on the 16-bar grid. A hot cue
+    // that was already there is mirrored too if it lacks one.
+    let hot_here = existing.iter().filter(|c| !c.is_memory() && c.kind != rbl_index::Cue::ACTIVE_LOOP).map(|c| c.position_ms);
+    let mut memory: Vec<u32> = plan.memory.iter().copied().chain(hot_here).collect();
+    memory.sort_unstable();
+    memory.dedup();
+    let mut fresh: Vec<u32> = Vec::new();
+    for ms in memory {
+        let taken = existing.iter().any(|c| c.is_memory() && near(c, ms))
+            || fresh.iter().any(|&at| at.abs_diff(ms) <= DROP_CUE_TOLERANCE_MS);
+        if !taken {
+            fresh.push(ms);
+        }
+    }
+    // A track holds ten memory cues, those it has already among them: the drops
+    // take the room first and the phrase cues are thinned to what is left.
+    let room = rbl_analysis::drops::MAX_MEMORY_CUES.saturating_sub(existing.iter().filter(|c| c.is_memory()).count());
+    let mut keep = plan.hot.clone();
+    keep.extend(existing.iter().filter(|c| !c.is_memory() && c.kind != rbl_index::Cue::ACTIVE_LOOP).map(|c| c.position_ms));
+    out.extend(rbl_analysis::drops::limit_memory(fresh, &keep, room).into_iter().map(|ms| (rbl_index::Cue::MEMORY, ms)));
+    out
+}
+
 /// Whether no memory cue (or memory loop) already starts on the first beat.
 fn needs_first_beat_cue(cues: &[rbl_index::Cue], first_beat_ms: u32) -> bool {
     !cues.iter().any(|cue| cue.is_memory() && cue.position_ms.abs_diff(first_beat_ms) <= FIRST_BEAT_CUE_TOLERANCE_MS)
@@ -498,7 +695,7 @@ fn save_analysis_files(
     Ok(())
 }
 
-fn ensure_analysis_unlocked(state: &AppState, editor: &crate::grid::GridEditor, track: &str) -> AppResult<()> {
+pub(crate) fn ensure_analysis_unlocked(state: &AppState, editor: &crate::grid::GridEditor, track: &str) -> AppResult<()> {
     if editor.is_locked(track) || crate::grid::database_locked(&state.location()?, track)? {
         return Err(AppError::new(ErrorKind::ReadOnly, "This track's analysis is locked. Unlock it to analyze."));
     }
@@ -532,6 +729,7 @@ fn analyse_key_only(state: &AppState, library: &rbl_index::Library, row: usize, 
         elapsed_ms: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
         analysis_path: state.analysis_path_of(library, row, track_id),
         added_first_beat_cue: false,
+        added_drop_cues: 0,
         detected_key: found_key,
     })
 }
@@ -590,7 +788,7 @@ pub async fn edit_phrase<R: tauri::Runtime>(
 
 /// Whether the library cannot be written right now: rekordbox holds the
 /// installed library's file. A fixture is never held.
-fn library_locked(state: &AppState) -> bool {
+pub(crate) fn library_locked(state: &AppState) -> bool {
     state.location().is_ok_and(|location| location.is_real_install) && rbl_db::is_rekordbox_running()
 }
 
@@ -623,7 +821,7 @@ fn write_analysis_files(dat: &std::path::Path, files: &rbl_anlz::AnalysisFiles) 
     clippy::cast_sign_loss,
     clippy::cast_precision_loss
 )]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     #[test]
@@ -674,7 +872,7 @@ mod tests {
 
     /// A fixture library whose first track is a 20-second click track that
     /// has never been analysed, indexed as such.
-    fn unanalysed_click_track(dir: &std::path::Path) -> (AppState, rbl_db::LibraryLocation) {
+    pub(crate) fn unanalysed_click_track(dir: &std::path::Path) -> (AppState, rbl_db::LibraryLocation) {
         use rbl_db::fixture::{self, track_id, Shape};
         use rbl_db::{Library as Db, OpenMode};
 
@@ -948,6 +1146,27 @@ mod tests {
         assert!(!needs_first_beat_cue(&[cue(0, 120, 4_000)], 120), "a memory loop marks the beat too");
         assert!(needs_first_beat_cue(&[cue(0, 126, 0)], 120));
         assert!(needs_first_beat_cue(&[cue(1, 120, 0)], 120), "a hot cue is not a memory cue");
+    }
+
+    #[test]
+    fn drop_cues_fill_free_hot_slots_and_skip_what_is_there() {
+        let cue = |kind: u8, position_ms: u32| rbl_index::Cue { id: 1, position_ms, out_ms: 0, kind, colour: 0 };
+        let plan = rbl_analysis::drops::CuePlan { hot: vec![20_000, 80_000], memory: vec![0, 20_000, 32_000, 80_000] };
+
+        let fresh = new_drop_cues(&[], &plan);
+        assert_eq!(fresh, vec![(1, 20_000), (2, 80_000), (0, 0), (0, 20_000), (0, 32_000), (0, 80_000)]);
+
+        // Hot cue A is taken: the drops go to B and C.
+        let taken = new_drop_cues(&[cue(1, 5_000)], &plan);
+        assert_eq!(&taken[..2], &[(2, 20_000), (3, 80_000)]);
+
+        // A hand-set cue near a drop stands in for it; nothing is doubled.
+        let near = new_drop_cues(&[cue(1, 20_100), cue(0, 20_100), cue(0, 0)], &plan);
+        assert_eq!(near, vec![(2, 80_000), (0, 32_000), (0, 80_000)]);
+
+        // Running it twice adds nothing the second time.
+        let existing: Vec<_> = fresh.iter().map(|&(kind, ms)| cue(kind, ms)).collect();
+        assert_eq!(new_drop_cues(&existing, &plan), Vec::<(u8, u32)>::new());
     }
 
     #[test]
