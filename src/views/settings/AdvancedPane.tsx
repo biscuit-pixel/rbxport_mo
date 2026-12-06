@@ -24,6 +24,7 @@ import { errorMessage } from "@/lib/errorMessage";
 import { PLAYBACK_TIME, QUANTIZE_BEATS } from "@/lib/preferences";
 import { usePreferencesContext } from "@/store/usePreferences";
 import styles from "./Preferences.module.css";
+import { PathMappings } from "./PathMappings";
 import { Button, Note, Radios, Section, Select, Separator, Slider, Sub, Toggle } from "./controls";
 
 export type AdvancedTab = "database" | "browse" | "others";
@@ -281,6 +282,10 @@ export function AdvancedPane({ tab, summary }: {
       </Section>
       {/* Last, as in rekordbox, under the external-drive settings. */}
       <DatabaseManagementSection readOnly={summary?.readOnly ?? false} />
+      <PathMappings
+        readOnly={(summary?.readOnly ?? false) || advanced.protectLibrary}
+        protectedLibrary={advanced.protectLibrary}
+      />
     </>
   );
 }
