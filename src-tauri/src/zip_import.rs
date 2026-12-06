@@ -54,13 +54,13 @@ pub fn is_zip(path: &Path) -> bool {
     path.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("zip")) && path.is_file()
 }
 
-/// Where unpacked zips go: `Music/rbexport_mø/ZIP imports`, or the folder beside
+/// Where unpacked zips go: `Music/rbxport_mø/ZIP imports`, or the folder beside
 /// the user's home when the system names no Music folder.
 pub fn extraction_root() -> PathBuf {
     dirs::audio_dir()
         .or_else(|| dirs::home_dir().map(|home| home.join("Music")))
         .unwrap_or_else(std::env::temp_dir)
-        .join("rbexport_mø")
+        .join("rbxport_mø")
         .join("ZIP imports")
 }
 
@@ -171,7 +171,7 @@ pub fn extract_audio(zip: &Path, root: &Path) -> AppResult<Extracted> {
             continue;
         }
         if total.saturating_add(size) > MAX_AUDIO_BYTES {
-            out.unreadable.push(format!("{leaf}: the zip holds more sound than rbexport_mø will unpack at once"));
+            out.unreadable.push(format!("{leaf}: the zip holds more sound than rbxport_mø will unpack at once"));
             break;
         }
         if !made_dir {

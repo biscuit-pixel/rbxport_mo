@@ -83,14 +83,14 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
           tagName: ${{ steps.version.outputs.tag }}
-          releaseName: rbexport_mø ${{ steps.version.outputs.version }}
+          releaseName: rbxport_mø ${{ steps.version.outputs.version }}
           releaseDraft: true
           prerelease: false
           releaseBody: |
-            rbexport_mø — the møušn edition of rbxport ${{ steps.version.outputs.version }}: SET PLANNER, drop cues, ZIP import and the møušn design.
+            rbxport_mø — the møušn edition of rbxport ${{ steps.version.outputs.version }}: SET PLANNER, drop cues, ZIP import and the møušn design.
 
             It installs beside the official rbxport and does not update itself.
 
             **Windows:** run the `-setup.exe`. SmartScreen may say it protected your PC: More info → Run anyway.
-            **macOS:** open the `.dmg` and drag the app to Applications. It is not notarised, so the first time right-click the app → Open → Open (or run `xattr -dr com.apple.quarantine "/Applications/rbexport-mousn.app"`).
+            **macOS:** open the `.dmg` and drag the app to Applications. It is not notarised, so the first time right-click the app → Open → Open (or run `xattr -dr com.apple.quarantine "/Applications/rbxport-mo.app"`).
           args: --target ${{ matrix.target }} --bundles ${{ matrix.bundles }}

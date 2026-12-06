@@ -5,7 +5,7 @@
 </p>
 
 > [!NOTE]
-> **This is rbexport_mø, the møušn edition: an unofficial fork of
+> **This is rbxport_mø, the møušn edition: an unofficial fork of
 > [rbxport](https://github.com/chrisle/rbxport) by Chris Le.** All credit for
 > rbxport goes to Chris Le and its contributors. This edition is not made,
 > endorsed or supported by them; report its problems here, not upstream.

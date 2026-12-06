@@ -3476,7 +3476,7 @@ function AppBody() {
         {/* What the app is costing, in the corner: its own component, so a
             reading does not re-render the window around it. */}
         <AppCost className={styles.cost} />
-        <span className={styles.appName} aria-label="rbexport_mø">rbexport_m<span className="ms-slash-o" aria-hidden>ø</span></span>
+        <span className={styles.appName} aria-label="rbxport_mø">rbxport_m<span className="ms-slash-o" aria-hidden>ø</span></span>
       </div>
       <ConnectedTopBar
         clock={clock}
