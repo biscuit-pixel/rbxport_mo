@@ -4,6 +4,25 @@
   </a>
 </p>
 
+> [!NOTE]
+> **This is rbexport_mø, the møušn edition: an unofficial fork of
+> [rbxport](https://github.com/chrisle/rbxport) by Chris Le.** All credit for
+> rbxport goes to Chris Le and its contributors. This edition is not made,
+> endorsed or supported by them; report its problems here, not upstream.
+>
+> **What this edition changes** (since rbxport 1.9.0, merged up to 1.11.0;
+> see the git history for every change and its date):
+> - SET PLANNER: a four-deck timeline to plan a set, play it back, render it to
+>   WAV/MP3 and export it as a playlist with mix-point cues
+> - Drop detection with automatic hot and memory cues
+> - Import a ZIP of tracks as a playlist
+> - The møušn visual design
+> - Its own app identity, so it installs beside the official rbxport, and no
+>   self-updating
+>
+> Like rbxport, it is free software under the GNU GPL, version 2 or later
+> ([LICENSE](LICENSE), [LICENSING.md](LICENSING.md)), with no warranty. The
+> complete source of every release is in this repository.
 # rbxport
 
 rbxport is a music library management app inspired by rekordbox. It keeps its

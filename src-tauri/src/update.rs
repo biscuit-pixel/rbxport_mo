@@ -188,6 +188,9 @@ fn store_install() -> bool {
     false
 }
 
+/// This copy is the møušn edition, updated by installing its next release by hand.
+const FORK_BUILD: bool = true;
+
 fn store_refusal() -> AppError {
     AppError::new(ErrorKind::Internal, "The Microsoft Store installs this copy of rbxport's updates.")
 }
@@ -373,6 +376,12 @@ pub async fn check_for_update(
     if nix_install() {
         *updates.pending.lock() = None;
         return Ok(nix_check(current_version));
+    }
+    // The møušn edition has its own identity and no download server: the
+    // official one would offer rbxport's builds, which would replace it.
+    if FORK_BUILD {
+        *updates.pending.lock() = None;
+        return Ok(UpdateCheckDto { store_install: false, ..store_check(current_version) });
     }
     let found = app
         .updater()
