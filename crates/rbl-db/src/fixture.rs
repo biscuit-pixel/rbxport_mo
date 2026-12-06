@@ -100,6 +100,16 @@ pub fn build(dir: &Path, shape: Shape) -> Result<LibraryLocation> {
         params![shape.start_usn, stamp],
     )?;
 
+    // The eight track colours under their stock names, as every rekordbox
+    // library has them.
+    for (id, name) in (1_i64..).zip(crate::COLOR_NAMES) {
+        conn.execute(
+            "INSERT INTO djmdColor (ID, SortKey, Commnt, UUID, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?1, ?4, ?4)",
+            params![id.to_string(), id, name, stamp],
+        )?;
+    }
+
     // One My Tag category with two tags, in the shape the reader expects: a
     // category is `Attribute = 1` under `root`, a tag `Attribute = 0` under it.
     for (id, seq, name, attribute, parent) in [
@@ -274,6 +284,19 @@ pub fn point_at_audio(location: &LibraryLocation, index: usize, path: &str, seco
     conn.execute(
         "UPDATE djmdContent SET FolderPath = ?1, FileNameL = ?2, Title = ?3, Length = ?4 WHERE ID = ?5",
         params![path, name, stem, seconds, track_id(index)],
+    )?;
+    mark_changed(&conn, index)
+}
+
+/// Adds a memory cue to a fixture track with `InMsec` stored exactly as
+/// given, as rekordbox libraries hold negative ones (#781). Not for the
+/// user's real install: it writes straight to the file.
+pub fn add_raw_cue(location: &LibraryLocation, index: usize, in_msec: i64) -> Result<()> {
+    let conn = open_fixture(location)?;
+    conn.execute(
+        "INSERT INTO djmdCue (ID, ContentID, InMsec, OutMsec, Kind, Color, ColorTableIndex, ActiveLoop, Comment, BeatLoopSize, rb_local_deleted, created_at, updated_at)
+         VALUES (?1, ?2, ?3, -1, 0, -1, 0, 0, '', 0, 0, '2026-01-01 00:00:00.000 +00:00', '2026-01-01 00:00:00.000 +00:00')",
+        params![format!("raw-cue-{index}"), track_id(index), in_msec],
     )?;
     mark_changed(&conn, index)
 }

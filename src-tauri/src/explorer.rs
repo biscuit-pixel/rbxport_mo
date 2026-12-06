@@ -195,14 +195,17 @@ fn loose_row(position: usize, name: &str, id: &str, tags: Option<&rbl_index::fol
         analysed: 0,
         date_added: String::new(),
         release_date: String::new(),
+        date_labels: std::collections::BTreeMap::new(),
         hot_cues: Vec::new(),
         memory_cues: Vec::new(),
+        memory_cue_colours: Vec::new(),
         artwork_hue: 0,
         has_artwork: false,
         file_name: name.to_owned(),
         // Listed because it was just read off the disk.
         missing: false,
         extra: None,
+        device_source: None,
     }
 }
 

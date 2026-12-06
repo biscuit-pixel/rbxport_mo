@@ -11,8 +11,11 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { __setBackend } from "@/ipc/client";
-import type { Backend, Limiter } from "@/ipc/types";
+import type { AudioDevices, Backend, Limiter } from "@/ipc/types";
+import { DEFAULT_PREFERENCES, PREFERENCES_KEY } from "@/lib/preferences";
 import { DEFAULT_LIMITER } from "@/store/useLimiter";
+import { PreferencesProvider, usePreferencesStore, type PreferencesStore } from "@/store/usePreferences";
+import { useAudioOutput } from "@/store/useAudioOutput";
 import { AudioPane } from "./AudioPane";
 
 declare global {
@@ -61,6 +64,7 @@ function drag(input: HTMLInputElement, value: number) {
 
 beforeEach(() => {
   globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+  localStorage.clear();
   onLimiterChange = vi.fn();
   __setBackend({
     audioDevices: () => Promise.resolve({ devices: [], default: null, chosen: null }),
@@ -163,4 +167,182 @@ it("shows bypassed reduction as zero while continuing to meter output", async ()
   await settle();
   expect(host.querySelector('[aria-label="Gain reduction"]')?.getAttribute("aria-valuenow")).toBe("0");
   expect(host.querySelector('[aria-label="Gain reduction"]')?.getAttribute("aria-valuetext")).toBe("Limiter off");
+});
+
+describe("AudioPane's output device (#799)", () => {
+  const devices = [
+    { id: "a", name: "Built-in" },
+    { id: "m4", name: "M4" },
+  ];
+  const select = () => host.querySelector<HTMLSelectElement>('select[aria-label="Audio output device"]');
+
+  function mountWithStore(outputDevice: string | null, update: PreferencesStore["update"]) {
+    const store: PreferencesStore = {
+      preferences: { ...DEFAULT_PREFERENCES, audio: { ...DEFAULT_PREFERENCES.audio, outputDevice } },
+      update,
+      reset: () => {},
+    };
+    act(() => {
+      root.render(
+        <PreferencesProvider value={store}>
+          <AudioPane tab="configuration" limiter={DEFAULT_LIMITER} onLimiterChange={onLimiterChange} reduction={0} />
+        </PreferencesProvider>,
+      );
+    });
+  }
+
+  function choose(value: string) {
+    act(() => {
+      const el = select();
+      if (!el) throw new Error("no select");
+      el.value = value;
+      el.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+  }
+
+  it("stores the chosen device and sends it to the engine; System default stores null", async () => {
+    const setAudioDevice = vi.fn(() => Promise.resolve());
+    __setBackend({
+      audioDevices: () => Promise.resolve({ devices, default: "a", chosen: null }),
+      setAudioDevice,
+    } as unknown as Backend);
+    const update = vi.fn();
+    mountWithStore(null, update);
+    await settle();
+    choose("m4");
+    await settle();
+    expect(update).toHaveBeenLastCalledWith("audio", { outputDevice: "m4" });
+    expect(setAudioDevice).toHaveBeenLastCalledWith("m4");
+    choose("");
+    await settle();
+    expect(update).toHaveBeenLastCalledWith("audio", { outputDevice: null });
+    expect(setAudioDevice).toHaveBeenLastCalledWith(null);
+  });
+
+  it("shows the device the engine is on", async () => {
+    __setBackend({
+      audioDevices: () => Promise.resolve({ devices, default: "a", chosen: "m4" }),
+    } as unknown as Backend);
+    mountWithStore("m4", vi.fn());
+    await settle();
+    expect(select()?.value).toBe("m4");
+    expect(host.textContent).not.toContain("not connected");
+  });
+
+  it("says so when the saved device is missing, and does not overwrite the saved choice", async () => {
+    __setBackend({
+      audioDevices: () => Promise.resolve({ devices, default: "a", chosen: "m4-gone" }),
+    } as unknown as Backend);
+    const update = vi.fn();
+    mountWithStore("m4-gone", update);
+    await settle();
+    expect(select()?.value).toBe("");
+    expect(host.textContent).toContain("not connected");
+    expect(update).not.toHaveBeenCalled();
+  });
+
+  it.each(["reset", "storage"] as const)("shows the applied output after a live preference %s", async change => {
+    const setAudioDevice = vi.fn(() => Promise.resolve());
+    __setBackend({
+      audioDevices: () => Promise.resolve({ devices, default: "a", chosen: "m4" }),
+      setAudioDevice,
+    } as unknown as Backend);
+    let store: PreferencesStore | undefined;
+    function LiveOutput() {
+      const current = usePreferencesStore({ ...DEFAULT_PREFERENCES, audio: { ...DEFAULT_PREFERENCES.audio, outputDevice: "m4" } });
+      store = current;
+      useAudioOutput(current.preferences.audio.outputDevice);
+      return <PreferencesProvider value={current}>
+        <AudioPane tab="configuration" limiter={DEFAULT_LIMITER} onLimiterChange={onLimiterChange} reduction={0} />
+      </PreferencesProvider>;
+    }
+    act(() => root.render(<LiveOutput />));
+    await settle();
+    expect(select()?.value).toBe("m4");
+    act(() => {
+      if (change === "reset") store?.reset("audio");
+      else {
+        localStorage.setItem(PREFERENCES_KEY, JSON.stringify(DEFAULT_PREFERENCES));
+        window.dispatchEvent(new StorageEvent("storage", { key: PREFERENCES_KEY }));
+      }
+    });
+    await settle();
+    expect(setAudioDevice).toHaveBeenLastCalledWith(null);
+    expect(JSON.parse(localStorage.getItem(PREFERENCES_KEY) ?? "{}").audio.outputDevice).toBeNull();
+    expect(select()?.value).toBe("");
+  });
+
+  const available = (present = true): AudioDevices => ({
+    devices: present ? devices : devices.slice(0, 1), default: "a", chosen: "m4",
+  });
+  function pendingDevices() {
+    let resolve!: (value: AudioDevices) => void;
+    let reject!: (error: Error) => void;
+    const promise = new Promise<AudioDevices>((yes, no) => { resolve = yes; reject = no; });
+    return { promise, resolve, reject };
+  }
+  const focus = () => act(() => { window.dispatchEvent(new Event("focus")); });
+
+  it("refreshes vanished and returned saved devices on focus without changing routing intent", async () => {
+    const audioDevices = vi.fn().mockResolvedValue(available());
+    const setAudioDevice = vi.fn();
+    __setBackend({ audioDevices, setAudioDevice } as unknown as Backend);
+    const update = vi.fn();
+    mountWithStore("m4", update);
+    await settle();
+    expect(select()?.value).toBe("m4");
+    audioDevices.mockResolvedValue(available(false));
+    focus(); await settle();
+    expect(select()?.value).toBe("");
+    expect(host.textContent).toContain("not connected");
+    audioDevices.mockResolvedValue(available());
+    focus(); await settle();
+    expect(select()?.value).toBe("m4");
+    expect(host.textContent).not.toContain("not connected");
+    expect(update).not.toHaveBeenCalled();
+    expect(setAudioDevice).not.toHaveBeenCalled();
+  });
+
+  it.each(["resolve", "reject"] as const)("ignores an older device scan's %s after a newer focus scan", async outcome => {
+    const older = pendingDevices();
+    const newer = pendingDevices();
+    const audioDevices = vi.fn().mockReturnValueOnce(older.promise).mockReturnValueOnce(newer.promise);
+    __setBackend({ audioDevices } as unknown as Backend);
+    mountWithStore("m4", vi.fn());
+    await settle();
+    focus(); await settle();
+    await act(async () => { newer.resolve(available(false)); await newer.promise; });
+    expect(select()?.value).toBe("");
+    if (outcome === "resolve") older.resolve(available());
+    else older.reject(new Error("enumeration refused"));
+    await settle();
+    expect(select()?.value).toBe("");
+    expect(host.textContent).toContain("not connected");
+  });
+
+  it("retains the last device list on transient failure and recovers from an initial failure", async () => {
+    const audioDevices = vi.fn().mockRejectedValueOnce(new Error("not ready")).mockResolvedValueOnce(available())
+      .mockRejectedValueOnce(new Error("temporary"));
+    __setBackend({ audioDevices } as unknown as Backend);
+    mountWithStore("m4", vi.fn()); await settle();
+    expect(select()).toBeNull();
+    expect(host.textContent).toContain("No output devices to choose from");
+    focus(); await settle();
+    expect(select()?.value).toBe("m4");
+    focus(); await settle();
+    expect(select()?.value).toBe("m4");
+  });
+
+  it("retires the listener and pending scan when the pane is disposed", async () => {
+    const pending = pendingDevices();
+    const audioDevices = vi.fn().mockReturnValue(pending.promise);
+    __setBackend({ audioDevices } as unknown as Backend);
+    mountWithStore("m4", vi.fn()); await settle();
+    act(() => root.render(<div>another pane</div>));
+    focus(); await settle();
+    expect(audioDevices).toHaveBeenCalledTimes(1);
+    pending.resolve(available()); await settle();
+    expect(host.textContent).toBe("another pane");
+  });
+
 });

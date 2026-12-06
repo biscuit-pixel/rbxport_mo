@@ -13,12 +13,15 @@
 //! [`libraries`] finds rekordbox libraries kept on a connected drive, where
 //! rekordbox's own Database management looks for them.
 
+pub mod awake;
 pub mod settings;
+pub mod jog_image;
 pub mod explorer;
 pub mod mounts;
 pub mod eject;
 pub mod format;
 pub mod libraries;
+pub mod survey;
 
 pub use mounts::MountWatcher;
 
@@ -105,6 +108,18 @@ fn devices_from(disks: &sysinfo::Disks) -> Vec<Device> {
     devices
 }
 
+/// The offerable volumes and the decision about every disk the OS listed, from
+/// one refresh. Under [`FAKE_VOLUMES`] there are no real disks to report.
+#[must_use]
+pub fn list_surveyed() -> (Vec<Device>, Vec<survey::DiskDecision>) {
+    if std::env::var_os(FAKE_VOLUMES).is_some() {
+        return (list(), Vec::new());
+    }
+    let disks = sysinfo::Disks::new_with_refreshed_list();
+    let decisions = survey::decide(&survey::entries_from(&disks), dirs::home_dir().as_deref());
+    (devices_from(&disks), decisions)
+}
+
 /// A directory standing in for a stick, with the free space of whatever it
 /// actually sits on left unknown.
 fn fake_device(path: &Path) -> Device {
@@ -149,16 +164,31 @@ pub fn volume_id(mount_point: &Path) -> String {
 /// Linux desktop mount services use `/media` or `/run/media`, and on Windows
 /// anything that is not the system drive is a separate letter.
 fn is_offerable(mount_point: &Path, removable: bool) -> bool {
+    offer_reason(mount_point, removable).is_ok()
+}
+
+/// [`is_offerable`] with its reason: `Ok` when offered, `Err` when skipped.
+/// The one place the decision is made, so the diagnostics cannot disagree
+/// with what the panel shows.
+fn offer_reason(mount_point: &Path, removable: bool) -> Result<&'static str, &'static str> {
     if removable {
-        return true;
+        return Ok("reported removable");
     }
     let text = mount_point.to_string_lossy();
     if text == "/" || text.starts_with("/System") || text.starts_with("/private") {
-        return false;
+        return Err("system or boot volume");
     }
-    text.starts_with("/Volumes/")
-        || is_linux_mount_point(&text)
-        || (is_drive_root(&text) && !text.starts_with('C'))
+    if text.starts_with("/Volumes/") {
+        Ok("mounted under /Volumes")
+    } else if is_linux_mount_point(&text) {
+        Ok("mounted under a Linux mount directory")
+    } else if is_drive_root(&text) && !text.starts_with('C') {
+        Ok("non-system drive letter")
+    } else if is_drive_root(&text) {
+        Err("system or boot volume")
+    } else {
+        Err("not removable and not under a mount directory")
+    }
 }
 
 /// The paths used by the common Linux desktop mount services. `/mnt` is also
@@ -201,8 +231,38 @@ fn is_drive_root(text: &str) -> bool {
 /// megabytes, and it is the thing that says whether a sync can be incremental.
 #[must_use]
 pub fn inspect(mount_point: &Path) -> Option<DeviceExport> {
+    match inspect_now(mount_point) {
+        Inspection::Found(found) => Some(found),
+        Inspection::Empty | Inspection::Busy => None,
+    }
+}
+
+/// What looking at a stick without waiting found.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Inspection {
+    /// No export, or one that cannot be read.
+    Empty,
+    Found(DeviceExport),
+    /// An export is writing to it, so its contents are not readable yet.
+    Busy,
+}
+
+/// [`inspect`] that never waits on a writer. An export holds the stick's
+/// write lock for its whole run, and a conversion export runs for an hour or
+/// more; waiting for it left the device list unanswered until the export
+/// ended (#798).
+#[must_use]
+pub fn inspect_now(mount_point: &Path) -> Inspection {
     // Discovery is read-only. Recover pending publications only during an explicit operation.
-    let _lease = rbl_core::durable::read_lease(mount_point).ok()?;
+    let _lease = match rbl_core::durable::try_read_lease(mount_point) {
+        Ok(lease) => lease,
+        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => return Inspection::Busy,
+        Err(_) => return Inspection::Empty,
+    };
+    inspect_leased(mount_point).map_or(Inspection::Empty, Inspection::Found)
+}
+
+fn inspect_leased(mount_point: &Path) -> Option<DeviceExport> {
     if rbl_export::recovery_pending(mount_point) { return None; }
     // `PIONEER` or `.PIONEER`: rekordbox 7 can write the export hidden.
     let pdb = settings::export_root(mount_point).join("rekordbox/export.pdb");

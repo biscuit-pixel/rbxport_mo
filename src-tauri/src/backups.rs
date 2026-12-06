@@ -92,6 +92,25 @@ fn tree_size(path: &Path, check: &mut dyn FnMut() -> AppResult<()>) -> AppResult
 fn error(e: impl std::fmt::Display) -> AppError {
     AppError::internal(format!("Backup: {e}"))
 }
+
+fn database_error(e: rusqlite::Error) -> AppError {
+    match &e {
+        rusqlite::Error::SqliteFailure(code, _)
+            if matches!(code.code, rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked) =>
+        {
+            tracing::warn!(error = %e, "library database was busy during backup");
+            AppError::new(crate::error::ErrorKind::Busy, "The library database is busy. Close rekordbox or another app using it, then try the backup again. Keep Library Protection enabled.")
+        }
+        _ => error(e),
+    }
+}
+
+fn library_error(e: rbl_db::DbError) -> AppError {
+    match e {
+        rbl_db::DbError::Sqlite(e) => database_error(e),
+        other => error(other),
+    }
+}
 fn millis() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -389,9 +408,9 @@ fn create_with_progress(state: &AppState, progress: &mut dyn FnMut(&str, u64, u6
             };
             progress("copying", copied, total, &item)
         };
-        let snapshot = rbl_db::Library::open(location.clone(), rbl_db::OpenMode::ReadOnly).map_err(error)?;
-        snapshot.connection().execute("VACUUM main INTO ?1", [partial.join("master.db").to_string_lossy().as_ref()]).map_err(error)?;
-        let counts = rbl_backup::summary::count(snapshot.connection()).map_err(error)?;
+        let snapshot = rbl_db::Library::open(location.clone(), rbl_db::OpenMode::ReadOnly).map_err(library_error)?;
+        snapshot.connection().execute("VACUUM main INTO ?1", [partial.join("master.db").to_string_lossy().as_ref()]).map_err(database_error)?;
+        let counts = rbl_backup::summary::count(snapshot.connection()).map_err(database_error)?;
         drop(snapshot);
         let mut bytes = fs::metadata(partial.join("master.db")).map_err(error)?.len();
         let database_bytes = bytes + library_bytes;
@@ -513,19 +532,41 @@ fn create_with_progress(state: &AppState, progress: &mut dyn FnMut(&str, u64, u6
     }
     result
 }
+/// Every problem SQLite's `quick_check` reports, not just the first row.
+fn integrity_problems(db: &rbl_db::Library) -> AppResult<Vec<String>> {
+    let mut statement = db.connection().prepare("PRAGMA quick_check").map_err(error)?;
+    let rows = statement.query_map([], |r| r.get::<_, String>(0)).map_err(error)?;
+    let mut problems = Vec::new();
+    for row in rows {
+        let row = row.map_err(error)?;
+        if row != "ok" { problems.push(row); }
+    }
+    Ok(problems)
+}
+
+/// The staged copy must open with the library's key and must not be worse than
+/// the library it was copied from. A library rekordbox itself left with
+/// constraint violations (for example a NULL in a NOT NULL column) reports the
+/// same rows in its faithful copy; that is not a damaged backup (#805). Only
+/// problems the source does not have prove the copy went wrong.
 fn validate_database(path: &Path, location: &rbl_db::LibraryLocation) -> AppResult<()> {
     let mut copy = location.clone();
     copy.master_db = path.to_path_buf();
     copy.is_real_install = false;
     let db = rbl_db::Library::open(copy, rbl_db::OpenMode::ReadOnly).map_err(error)?;
-    let check: String = db
-        .connection()
-        .query_row("PRAGMA quick_check", [], |r| r.get(0))
-        .map_err(error)?;
-    if check != "ok" {
-        return Err(error("The backup database is damaged."));
+    let staged = integrity_problems(&db)?;
+    if staged.is_empty() {
+        return Ok(());
     }
-    Ok(())
+    drop(db);
+    let source = rbl_db::Library::open(location.clone(), rbl_db::OpenMode::ReadOnly).map_err(error)?;
+    let original = integrity_problems(&source)?;
+    match staged.iter().find(|problem| !original.contains(problem)) {
+        None => Ok(()),
+        Some(problem) => Err(error(format!(
+            "The backup copy of the library database (master.db) failed its integrity check: {problem}"
+        ))),
+    }
 }
 
 /// A restore RBXport Restore left unfinished must be rolled back or cleaned
@@ -626,6 +667,101 @@ mod tests {
         let backup = PathBuf::from(create(&state).unwrap());
         assert!(backup.is_file());
         assert_eq!(list(&state).unwrap().len(), 1);
+    }
+
+    /// A library whose own integrity check already reports rows (here a NULL in a
+    /// NOT NULL column) backs up as it is; it was no worse in the copy (#805).
+    #[test]
+    fn backup_keeps_a_library_that_already_reports_integrity_rows() {
+        let (_dir, state, location) = fixture();
+        {
+            let db = rbl_db::Library::open(location.clone(), rbl_db::OpenMode::ReadWrite).unwrap();
+            db.connection().execute_batch(
+                "CREATE TABLE rbx_probe (x INTEGER, y);
+                 INSERT INTO rbx_probe VALUES (NULL, 1), (NULL, 2);
+                 PRAGMA writable_schema = ON;
+                 UPDATE sqlite_master SET sql = 'CREATE TABLE rbx_probe (x INTEGER NOT NULL, y)' WHERE name = 'rbx_probe';",
+            ).unwrap();
+        }
+        let source = rbl_db::Library::open(location, rbl_db::OpenMode::ReadOnly).unwrap();
+        assert!(integrity_problems(&source).unwrap().len() > 1, "fixture must report several rows");
+        let backup = PathBuf::from(create(&state).unwrap());
+        assert!(backup.is_file());
+        assert_eq!(list(&state).unwrap().len(), 1);
+    }
+
+    /// A copy that is worse than its source is still refused, and the message
+    /// says which database and why.
+    #[test]
+    fn validation_refuses_a_copy_with_problems_the_source_lacks() {
+        let (dir, _state, location) = fixture();
+        let copy = dir.path().join("copy.db");
+        let mut staged = location.clone();
+        staged.master_db = copy.clone();
+        fs::copy(&location.master_db, &copy).unwrap();
+        {
+            let db = rbl_db::Library::open(staged, rbl_db::OpenMode::ReadWrite).unwrap();
+            db.connection().execute_batch(
+                "CREATE TABLE rbx_probe (x INTEGER, y);
+                 INSERT INTO rbx_probe VALUES (NULL, 1);
+                 PRAGMA writable_schema = ON;
+                 UPDATE sqlite_master SET sql = 'CREATE TABLE rbx_probe (x INTEGER NOT NULL, y)' WHERE name = 'rbx_probe';",
+            ).unwrap();
+        }
+        let message = validate_database(&copy, &location).unwrap_err().detail.unwrap_or_default();
+        assert!(
+            message.contains("master.db") && message.contains("NULL value in rbx_probe.x"),
+            "{message}"
+        );
+        validate_database(&location.master_db, &location).unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn exclusive_database_lock_reports_contention_without_disabling_protection() {
+        let (dir, _state, location) = fixture();
+        let db = rbl_db::Library::open(location.clone(), rbl_db::OpenMode::ReadOnly).unwrap();
+        let (library, _) = rbl_index::load(&db).unwrap();
+        let state = AppState::with_backups(dir.path().join("locked-backups"));
+        state.set_library(library, true, db.schema().db_version, 0, location.clone());
+        drop(db);
+
+        let blocker = rbl_db::Library::open(location.clone(), rbl_db::OpenMode::ReadWrite).unwrap();
+        blocker.connection().execute_batch("BEGIN EXCLUSIVE").unwrap();
+        let open = rbl_db::Library::open(location.clone(), rbl_db::OpenMode::ReadOnly).unwrap_err();
+        assert!(matches!(open, rbl_db::DbError::Sqlite(rusqlite::Error::SqliteFailure(code, _))
+            if code.code == rusqlite::ErrorCode::DatabaseBusy));
+        let failure = create(&state).unwrap_err();
+        assert_eq!(failure.kind, crate::error::ErrorKind::Busy);
+        assert!(failure.message.contains("Close rekordbox or another app"));
+        assert!(failure.message.contains("Keep Library Protection enabled"));
+        assert!(list(&state).unwrap().is_empty());
+        blocker.connection().execute_batch("ROLLBACK").unwrap();
+        drop(blocker);
+
+        let backup = PathBuf::from(create(&state).unwrap());
+        assert!(backup.is_file());
+        let summary = rbl_backup::summary::Summary::read(&backup).unwrap().unwrap();
+        assert_eq!(summary.counts.tracks, rbl_db::fixture::Shape::default().tracks as u64);
+        assert_eq!(list(&state).unwrap().len(), 1);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn backup_under_wal_writer_uses_only_committed_data() {
+        let (_dir, state, location) = fixture();
+        let track = rbl_db::fixture::track_id(1);
+        let writer = rbl_db::Library::open(location.clone(), rbl_db::OpenMode::ReadWrite).unwrap();
+        writer.connection().execute_batch("PRAGMA journal_mode=WAL").unwrap();
+        writer.connection().execute("UPDATE djmdContent SET Rating=3 WHERE ID=?1", [&track]).unwrap();
+        writer.connection().execute_batch("BEGIN IMMEDIATE").unwrap();
+        writer.connection().execute("UPDATE djmdContent SET Rating=5 WHERE ID=?1", [&track]).unwrap();
+
+        let backup = PathBuf::from(create(&state).unwrap());
+        writer.connection().execute_batch("ROLLBACK").unwrap();
+        drop(writer);
+        restore(&state, &location, &backup, rbl_backup::restore::Parts::ALL);
+        assert_eq!(rating(&state), 3);
     }
 
     #[test]
@@ -994,7 +1130,7 @@ mod tests {
         restore(&state, &location, Path::new(&snapshot), rbl_backup::restore::Parts::ALL);
         assert_eq!(fs::read(&art).unwrap(), b"thumbnail bytes");
         assert_eq!(fs::read(&vocals).unwrap(), anlz);
-        assert_eq!(rbl_anlz::Anlz::read(&vocals).unwrap().vocals().unwrap(), &[0, 2, 4, 1]);
+        assert_eq!(rbl_anlz::Anlz::read(&vocals).unwrap().vocals().unwrap().as_ref(), &[0, 2, 4, 1]);
         for name in LIBRARY_FILES { assert_eq!(fs::read(root.join(name)).unwrap(), b"original selections"); }
     }
 

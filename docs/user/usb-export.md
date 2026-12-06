@@ -6,6 +6,10 @@ USB export writes player libraries and audio copies to a device. These
 preferences apply to playlist export and Sync Manager; compatibility
 conversion also applies to individual track export.
 
+If **Export Folder** or **Export Playlist** from the tree menu fails, its
+status-bar error remains visible instead of expiring. Click the message to
+open the log.
+
 ## Import from a USB device
 
 Sync Manager has two actions. **SYNC** writes the ticked playlists to the
@@ -85,6 +89,13 @@ rating import reads the old values as the same stars.
   the stick's own playlists are kept. A playlist still in your library is
   updated to what it holds now; one deleted from your library stays as the
   stick has it.
+- Dragging does the same as those menus, as in rekordbox: drop tracks on a
+  stick's row under **Devices** (or on its Device Library, OneLibrary or All
+  Tracks) to export just those tracks, as **Export Track** does, and drop a
+  playlist or folder on the stick's row to export it, as **Export Playlist**
+  and **Export Folder** do. The tree shows one section at a time, so open the
+  Sub-Browser to have your playlists beside the stick. Tracks dropped on one
+  of the stick's own playlists are not exported there.
 - Sync Manager makes each ticked stick hold exactly the ticked playlists: a
   playlist from your library that is no longer ticked, or that was deleted
   from your library, is taken off the stick.
@@ -92,6 +103,21 @@ rating import reads the old values as the same stars.
   folder ticks every playlist and intelligent playlist under it. The list
   updates when the library changes while the window is open; ticks on
   deleted playlists are removed.
+
+## Musical key notation on USB
+
+- **Preferences → View → Display Type → Key display format** controls how
+  RBXport displays keys and how new key analyses save them. Choose **Classic**
+  (`Ebm`) or **Alphanumeric** (`2A`). To change a track's stored key, edit its
+  Key field or run key analysis again. See [Analysis settings](analysis-settings.md).
+- **Preferences → DJ System → General → Key display format** sets the
+  default for USBs without a saved device setting.
+- For a USB that already has its own setting, select the USB under **Devices**
+  and choose **General → Key display format**. Sync preserves the setting saved
+  on that USB.
+
+Exports write each track's stored key to both Device Library and OneLibrary.
+The USB's display setting is stored separately from those track keys.
 
 ## Playlists on a stick
 
@@ -141,14 +167,22 @@ When importing a playlist from a device**:
   fails, the copies it made are removed again. Importing the same playlist
   again uses the earlier copies instead of copying the files a second time.
 - **Ask each import**: rekordbox's question, with how many files would be
-  copied, their size and where they go. OK copies, Cancel imports nothing.
-- **Import only already-matched tracks**: the track is left out and the note
-  says how many were. If none of the tracks are in the collection, nothing
-  is imported.
+  copied, their size and where they go. **Change…** picks another folder
+  for the copies, as in rekordbox; OK is unavailable while that folder's
+  drive has too little free space. OK copies, Cancel imports nothing.
+- **Don't copy**: only tracks already matched to your collection are imported.
+  Unmatched tracks are left out, and the note says how many. If none match,
+  no playlist is created. This does not add playable references to files that
+  exist only on the USB device.
 - **Cancel when any track is missing**: nothing is imported, and the note
   says how many tracks are missing.
 
-A copied track is imported from its file's tags. The stick is only read.
+A copied track comes in with what the stick knows of it, as in rekordbox:
+its BPM and key, its waveforms and beat grid (the stick's analysis files,
+copied into your library), and its hot cues, memory cues and loops. Its
+other details come from the file's tags. A track the stick never analysed
+takes the stick's BPM and key only. Tracks already in your collection are
+left as they are. The stick is only read.
 
 ## Music already on the device
 
@@ -179,6 +213,8 @@ and ALAC, is converted to the selected output format:
 | MP3 | 320 kbps CBR, 44.1 kHz, stereo; smaller files with lossy compression. |
 
 Compatible MP3 and integer PCM WAV/AIFF at 44.1 or 48 kHz are copied as-is.
+An AIFF-C file that labels plain PCM with `in24`, `in32`, `FL32` or `FL64`
+plays and analyzes, and is converted rather than copied.
 Selecting MP3 does not recompress a compatible WAV or MP3. This targets older
 USB-capable players; filesystem and model-specific library requirements
 still apply. The [CDJ-350 specifications](https://www.pioneerdj.com/en/product/player/cdj-350/)
@@ -187,9 +223,20 @@ are one format reference, not proof of every player's compatibility.
 ## Conversion and incremental sync
 
 When playlists or export preferences change, Sync Manager updates each USB's
-space bar with projected additional use and space left. The separate temporary
-space line includes the room needed to keep the previous library recoverable.
-Conversion estimates are approximate until a completed cached copy is available.
+space bar with projected additional use and space left. The temporary-space
+line describes space needed on the destination USB to keep the previous
+export recoverable while new files are staged. Ordinary
+tracks are copied from their source directly into that destination stage;
+they do not make a second full-size copy on the computer's internal disk.
+Converted tracks may use the app's internal cache for reuse across several
+USBs. Completed cache files are reduced to 6 GiB before a conversion, and a
+single conversion's internal staging file is limited to 2 GiB, for up to
+8 GiB of managed internal cache files during export, plus small metadata
+overhead. Interrupted conversion files are cleaned up at the next cache
+prune. If the internal cache is
+full or a converted file would exceed 2 GiB, conversion runs in the
+destination stage instead. Conversion size estimates remain approximate
+until a completed converted file is available.
 An identical sync says “Already up to date”; a playlist-only edit leaves
 unchanged audio, analysis, and artwork alone. Several sticks can share one
 conversion while retaining independent progress and results.
@@ -199,11 +246,19 @@ and saving. Stop works before publication; “Stop all exports” stops cancella
 jobs together. Saving must finish before eject. An interrupted export is
 recovered on the next explicit operation. Do not unplug while saving.
 
+If an older build left a journal after moving a track and reusing its old audio
+path for another track, retry Sync with the same USB attached. RBXport checks
+the saved receipts before restoring the previous export and continuing the sync. A retry can reuse unchanged audio from the restored
+library. If the saved files cannot be verified, RBXport leaves the recovery
+data on the USB and reports the failure.
+
 Missing sources keep a usable existing USB version and report a warning. Tracks
 without a usable copy are skipped. If audio changed but its analysis did not,
 re-analyse it before expecting current waveforms/cues. **Verify all files
 (slower)** in Preferences › USB Export › Sync reads exported audio and analysis to detect changes that preserve
-size and timestamps; ordinary sync uses inexpensive verified receipts.
+size and timestamps. The optional scan shows **Verifying all existing files**.
+Ordinary sync uses inexpensive verified receipts and still verifies changed
+files and databases before saving.
 
 Conversion changes export copies, preserving source audio and analysis timing.
 It updates device database/analysis paths and reuses unchanged conversions on
@@ -228,3 +283,32 @@ at 96 kHz. Tests cover stereo, duration, resampling alignment, MP3 bitrate,
 incremental reuse, format changes, source preservation, and failure before
 publication. FFmpeg generated that fixture; tests do not require it.
 Player behavior needs separate firmware/physical validation; see [Testing](../development/testing.md).
+
+## Experimental XDJ-R1 support
+
+Enable **XDJ-R1 support (experimental)** in Preferences > USB Export to add a legacy R1 library
+alongside Device Library and OneLibrary. It defaults to off and applies to all
+USB exports. Sync Manager's Sync preferences button opens the setting.
+Unsupported R1 formats are reported and remain in the normal libraries;
+Maximum CDJ compatibility can convert shared USB audio first. Foreign R1
+libraries or pending device edits block sync to preserve their data. Initial
+support exports only. Playback on an XDJ-R1 has not yet been verified;
+device-edit import and physical compatibility remain
+unverified. See [implementation and acceptance](../reference/xdj-r1.md).
+
+## Custom jog-display image
+
+In **Preferences → DJ System → General**, use **Import image file** to keep a
+JPEG or PNG as the image source. This changes only RBXport's own stored image.
+
+Select a connected drive under **Devices**, open its **General** tab, and use
+**Copy from Preferences** or **Import image file** in **Image On-Jog Display**.
+Select **CUSTOMIMAGE** to use the custom image or **ARTWORK** to use the loaded
+track's cover. Copying or deleting an image does not change this mode.
+**Delete image** removes only the selected drive's custom image.
+
+Images are converted to a square JPEG, up to 800 × 800 pixels, with black
+padding instead of cropping. JPEG/PNG sources are limited to 32 MiB and
+4096 × 4096 pixels. Existing custom images remain through ordinary exports.
+This workflow writes USB media; it does not send a custom image over LINK.
+If an interrupted export is pending, retry **Sync** before changing the image.

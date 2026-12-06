@@ -65,3 +65,5 @@
   .modeBlurb { margin-left: 98px; }
   .field { grid-template-columns: 90px minmax(0, 1fr); gap: 8px; }
 }
+
+.stageDescription { margin: 2px 0 8px 24px; color: var(--c-text-dim); }

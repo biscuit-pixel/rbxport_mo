@@ -9,6 +9,7 @@ import {
   SEEDED_NODES,
   SEEDED_ROWS,
 } from "./session";
+import { JUMP_SIZE_ID } from "./player";
 import { DEFAULT_SORT } from "./viewSpec";
 import { CATALOGUE } from "./columns";
 
@@ -20,6 +21,7 @@ describe("sanitiseSession", () => {
       treeExpansion: { collapsed: ["folder-1"], expanded: ["dir:0:/Music"] },
       sort: { column: "bpm", descending: true },
       infoOpen: true,
+      myTagOpen: false,
       subOpen: false,
       filterOpen: true,
       tree: [{ id: "pl-7", name: "Set", kind: "playlist", depth: 1 }],
@@ -28,17 +30,38 @@ describe("sanitiseSession", () => {
       layout: "two",
       subWidth: 700,
       subTreeWidth: 240,
+      infoWidth: 420,
       trafficLight: "b",
+      artworkMode: "full",
       waveformZoom: { a: 4, b: 32 },
+      jumpSize: { a: "8bars", b: "fine" },
       dualControl: true,
     };
     expect(sanitiseSession(session)).toEqual(session);
+  });
+
+  it("opens on the upper part of the artwork unless the whole was chosen", () => {
+    // rekordbox's ArtworkStatus starts at mode 0, "Show the upper part of the
+    // artwork.", until the other button is clicked and saved.
+    expect(DEFAULT_SESSION.artworkMode).toBe("partial");
+    expect(sanitiseSession({}).artworkMode).toBe("partial");
+    expect(sanitiseSession({ artworkMode: "whole" }).artworkMode).toBe("partial");
+    expect(sanitiseSession({ artworkMode: "full" }).artworkMode).toBe("full");
   });
 
   it("gives a session from before the sub-browser had widths the measured ones", () => {
     const session = sanitiseSession({ treeWidth: 300, subWidth: "wide" });
     expect(session.subWidth).toBe(DEFAULT_SUB_WIDTH);
     expect(session.subTreeWidth).toBe(DEFAULT_SUB_TREE_WIDTH);
+  });
+
+  it("leaves the information panel at its default unless a usable width was stored", () => {
+    expect(DEFAULT_SESSION.infoWidth).toBeNull();
+    expect(sanitiseSession({}).infoWidth).toBeNull();
+    expect(sanitiseSession({ infoWidth: "wide" }).infoWidth).toBeNull();
+    expect(sanitiseSession({ infoWidth: -5 }).infoWidth).toBeNull();
+    expect(sanitiseSession({ infoWidth: NaN }).infoWidth).toBeNull();
+    expect(sanitiseSession({ infoWidth: 400.4 }).infoWidth).toBe(400);
   });
 
   it("keeps only records that could be drawn", () => {
@@ -134,10 +157,44 @@ describe("sanitiseSession", () => {
     expect(sanitiseSession({}).waveformZoom).toEqual(DEFAULT_SESSION.waveformZoom);
   });
 
+  it("restores only beat-jump sizes the menu offers, per deck", () => {
+    expect(sanitiseSession({ jumpSize: { a: "8bars", b: "16beats" } }).jumpSize).toEqual({
+      a: "8bars",
+      b: "16beats",
+    });
+    expect(sanitiseSession({ jumpSize: { a: "3beats", b: "8bars" } }).jumpSize).toEqual({
+      a: JUMP_SIZE_ID,
+      b: "8bars",
+    });
+    expect(sanitiseSession({ jumpSize: { a: 4, b: null } }).jumpSize).toEqual(
+      DEFAULT_SESSION.jumpSize,
+    );
+    expect(sanitiseSession({ jumpSize: "8bars" }).jumpSize).toEqual(DEFAULT_SESSION.jumpSize);
+    expect(sanitiseSession({}).jumpSize).toEqual(DEFAULT_SESSION.jumpSize);
+    expect(DEFAULT_SESSION.jumpSize).toEqual({ a: JUMP_SIZE_ID, b: JUMP_SIZE_ID });
+  });
+
   it("remembers DUAL CONTROL across sessions, off unless it was left on", () => {
     expect(sanitiseSession({ dualControl: true }).dualControl).toBe(true);
     expect(sanitiseSession({}).dualControl).toBe(false);
     expect(sanitiseSession({ dualControl: "yes" }).dualControl).toBe(false);
     expect(DEFAULT_SESSION.dualControl).toBe(false);
+  });
+});
+
+it("drops cached OS date labels from a previous process but preserves the stored day", () => {
+  const restored = sanitiseSession({ rows: [{ id: "one", dateAdded: "2025-03-04", dateLabels: { dateAdded: "old OS pattern" } }] });
+  expect(restored.rows[0]?.dateAdded).toBe("2025-03-04");
+  expect(restored.rows[0]?.dateLabels).toBeUndefined();
+});
+
+describe("Summary header restoration", () => {
+  it("keeps independent valid Summary ownership without inferring it for ordinary sorts", () => {
+    const main = { column: "artist", descending: true, summary: true };
+    const sub = { column: "key", descending: false, summary: true };
+    expect(sanitiseSession({ sort: main, subSummarySort: sub })).toMatchObject({ sort: main, subSummarySort: sub });
+    expect(sanitiseSession({ sort: { column: "artist" }, subSummarySort: { column: "key" } })).toMatchObject({ sort: { column: "artist", descending: false }, subSummarySort: null });
+    expect(sanitiseSession({ sort: { column: "comment", summary: true }, subSummarySort: { column: "trackNo", summary: true } })).toMatchObject({ sort: { column: "comment", descending: false }, subSummarySort: null });
+    expect(sanitiseSession({ subSummarySort: null }).subSummarySort).toBeNull();
   });
 });

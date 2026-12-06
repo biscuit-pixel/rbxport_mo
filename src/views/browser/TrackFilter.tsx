@@ -8,21 +8,22 @@
  * `FilterState`; what they do to the list is Rust's (`ViewSpec.filter`), and
  * the values on offer arrive from `filterValues`. Nothing here reads a row.
  *
- * The tag columns are drawn and inert: the library's tag memberships are not
- * read (see `Library::my_tags` in `rbl-index`), so their tick boxes and
- * AND / OR switch change nothing but themselves.
+ * A tag column's chips are picked like any other list, and its AND / OR switch
+ * says whether a track must carry all the picked tags or any of them.
  */
 import { memo, useMemo, type MouseEvent } from "react";
 import type { FilterValues } from "@/ipc/types";
 import {
-  COLOR_NAMES, RATINGS, TAG_COLUMNS, TOLERANCES, EMPTY_FILTER, pick,
+  COLOR_IDS, RATINGS, TAG_COLUMNS, TOLERANCES, EMPTY_FILTER, pick,
   type FilterState, type PickedColumn, type TagColumn,
 } from "@/lib/trackFilter";
 import { TickIcon } from "@/components/icons";
 import { RatingStar } from "@/components/RatingStar";
+import { colorDot, colorNameOf, useColorNames, type ColorOwner } from "@/store/useColorNames";
 import styles from "./TrackFilter.module.css";
 
 export interface TrackFilterProps {
+  owner?: ColorOwner | undefined;
   state: FilterState;
   onChange: (next: FilterState) => void;
   /** What the lists offer, or `null` until the backend has answered. */
@@ -127,19 +128,24 @@ const Stars = memo(function Stars({ stars }: { stars: number }) {
   );
 });
 
-export function TrackFilter({ state, onChange, values, masterBpmX100 }: TrackFilterProps) {
+export function TrackFilter({ state, onChange, values, masterBpmX100, owner }: TrackFilterProps) {
   // Value lists, not rows: at most a few hundred entries, mapped once per
   // answer rather than per render.
   const bpms = useMemo(() => values?.bpms.map((c) => c.value) ?? [], [values]);
   const keys = useMemo(() => values?.keys.map((c) => c.value) ?? [], [values]);
   const categories = values?.tags ?? [];
+  const colorNames = useColorNames(owner);
   // A tolerance needs something to centre on: a picked BPM, or the master
   // player. With neither the list is greyed, as the capture's is when no deck
   // is loaded.
   const noCentre = state.bpm.values.length === 0 && (masterBpmX100 === null || masterBpmX100 <= 0);
 
   const setTag = (at: number, patch: Partial<TagColumn>) => {
-    const tags = state.tags.map((tag, i) => (i === at ? { ...tag, ...patch } : tag));
+    // The bar draws a column per My Tag category, which can outnumber the
+    // state's default TAG_COLUMNS: grow the state to reach column `at`.
+    const tags = [...state.tags];
+    while (tags.length <= at) tags.push({ enabled: false, values: [], any: false });
+    tags[at] = { ...tags[at]!, ...patch };
     onChange({ ...state, tags });
   };
 
@@ -239,13 +245,13 @@ export function TrackFilter({ state, onChange, values, masterBpmX100 }: TrackFil
           </div>
           <PickList
             column={state.color}
-            options={COLOR_NAMES}
+            options={COLOR_IDS}
             all={false}
             className={styles.colorList}
-            render={(name) => (
+            render={(id) => (
               <>
-                <span className={styles.dot} data-color={name} />
-                {name}
+                <span className={styles.dot} data-color={colorDot(id)} />
+                <span data-i18n-ignore>{colorNameOf(colorNames, id)}</span>
               </>
             )}
             onPick={(picked) => onChange({ ...state, color: { ...state.color, values: picked } })}
@@ -254,7 +260,7 @@ export function TrackFilter({ state, onChange, values, masterBpmX100 }: TrackFil
 
         {Array.from({ length: Math.max(TAG_COLUMNS, categories.length) }, (_, at) => {
           const category = categories[at];
-          const tag = state.tags[at] ?? { enabled: false, any: false };
+          const tag = state.tags[at] ?? { enabled: false, values: [], any: false };
           return (
             <div className={styles.tagCol} key={at} data-testid="filter-tag-column">
               <div className={styles.head}>
@@ -283,12 +289,28 @@ export function TrackFilter({ state, onChange, values, masterBpmX100 }: TrackFil
                   OR
                 </button>
               </div>
-              <div className={`${styles.list} ${styles.tagList}`} role="listbox" aria-disabled>
-                {category?.tags.map((name) => (
-                  <div key={name} className={styles.chip} role="option" aria-selected={false}>
-                    {name}
-                  </div>
-                ))}
+              <div
+                className={`${styles.list} ${styles.tagList}`}
+                role="listbox"
+                aria-multiselectable
+                aria-disabled={category === undefined || undefined}
+                data-inert={category === undefined || undefined}
+              >
+                {category?.tags.map((name) => {
+                  const picked = tag.values.includes(name);
+                  return (
+                    <div
+                      key={name}
+                      className={styles.chip}
+                      role="option"
+                      aria-selected={picked}
+                      data-picked={picked || undefined}
+                      onClick={(e) => setTag(at, { values: pick(tag.values, name, toggling(e)) })}
+                    >
+                      {name}
+                    </div>
+                  );
+                })}
               </div>
             </div>
           );

@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import {
   BPM_RANGES,
@@ -10,9 +10,19 @@ import {
   formatKey,
   quantizeFraction,
   sanitisePreferences,
+  savePreferences,
+  loadPreferences,
 } from "./preferences";
 
 describe("sanitisePreferences", () => {
+  it("keeps the chosen output device and treats anything else as the system default (#799)", () => {
+    expect(DEFAULT_PREFERENCES.audio.outputDevice).toBeNull();
+    expect(sanitisePreferences({ audio: {} }).audio.outputDevice).toBeNull();
+    expect(sanitisePreferences({ audio: { outputDevice: "alsa:hw:M4" } }).audio.outputDevice).toBe("alsa:hw:M4");
+    for (const bad of ["", 3, {}, false, undefined]) {
+      expect(sanitisePreferences({ audio: { outputDevice: bad } }).audio.outputDevice).toBeNull();
+    }
+  });
   it("enables rating imports for older settings and remembers explicit off choices", () => {
     expect(DEFAULT_PREFERENCES.usbExport).toMatchObject({ importButtonRatings: true });
     expect(sanitisePreferences({ usbExport: {} }).usbExport).toMatchObject({ importButtonRatings: true });
@@ -73,6 +83,19 @@ describe("sanitisePreferences", () => {
     expect(sanitisePreferences({ analysis: { writeKeyTag: true } }).analysis.writeKeyTag).toBe(true);
   });
 
+  it("leaves Add My Tag to the Comments off until it is switched on", () => {
+    // rekordbox's `writeMytag` defaults to off (#605).
+    expect(DEFAULT_PREFERENCES.advanced.myTagComments).toBe(false);
+    expect(sanitisePreferences({ advanced: { myTagComments: "yes" } }).advanced.myTagComments).toBe(false);
+    expect(sanitisePreferences({ advanced: { myTagComments: true } }).advanced.myTagComments).toBe(true);
+  });
+
+  it("analyses the key unless Analyze key is switched off", () => {
+    expect(DEFAULT_PREFERENCES.analysis.detectKey).toBe(true);
+    expect(sanitisePreferences({ analysis: { detectKey: "no" } }).analysis.detectKey).toBe(true);
+    expect(sanitisePreferences({ analysis: { detectKey: false } }).analysis.detectKey).toBe(false);
+  });
+
   it("offers rekordbox's ten BPM ranges with 70-180 the default", () => {
     expect(BPM_RANGES).toEqual(["70-180", "48-95", "58-115", "68-135", "78-155", "88-175", "98-195", "108-215", "118-235", "128-255"]);
     expect(DEFAULT_PREFERENCES.analysis.bpmRange).toBe("70-180");
@@ -92,6 +115,13 @@ describe("sanitisePreferences", () => {
     expect(sanitisePreferences("view")).toEqual(DEFAULT_PREFERENCES);
     expect(sanitisePreferences({ view: 3, advanced: [] })).toEqual(DEFAULT_PREFERENCES);
   });
+
+  it.each([[0, 12], [1, 12], [2, 16], [3, 24], [4, 32], [20, 20]])(
+    "reads stored sidebar icon size %i as %i px",
+    (stored, pixels) => {
+      expect(sanitisePreferences({ view: { browseIconSize: stored } }).view.browseIconSize).toBe(pixels);
+    },
+  );
 
   it("keeps every valid choice and replaces each bad one on its own", () => {
     const stored = {
@@ -195,6 +225,8 @@ describe("formatKey", () => {
     expect(formatKey("Ebm", "classic")).toBe("Ebm");
     expect(formatKey("Ebm", "alphanumeric")).toBe("2A");
     expect(formatKey("C", "alphanumeric")).toBe("8B");
+    expect(formatKey("12A", "classic")).toBe("Dbm");
+    expect(formatKey("12A", "alphanumeric")).toBe("12A");
     // A key the wheel does not know is shown as it is, not hidden.
     expect(formatKey("Unknown", "alphanumeric")).toBe("Unknown");
     expect(formatKey("", "alphanumeric")).toBe("");
@@ -217,8 +249,8 @@ describe("the sliders and the quantize value", () => {
 });
 
  it("defaults Import to cues, history and ratings and preserves saved choices", () => {
-  expect(sanitisePreferences({}).usbExport).toEqual({ deleteUnlistedMusic: false, maximumCompatibility: false, conversionFormat: "wav", verifyAllFiles: false, importButtonCues: true, importButtonHistory: true, importButtonSettings: false, importButtonRatings: true });
-  expect(sanitisePreferences({ usbExport: { importButtonHistory: false, importButtonRatings: false } }).usbExport).toEqual({ deleteUnlistedMusic: false, maximumCompatibility: false, conversionFormat: "wav", verifyAllFiles: false, importButtonCues: true, importButtonHistory: false, importButtonSettings: false, importButtonRatings: false });
+  expect(sanitisePreferences({}).usbExport).toEqual({ xdjR1Support: false, deleteUnlistedMusic: false, maximumCompatibility: false, conversionFormat: "wav", verifyAllFiles: false, importButtonCues: true, importButtonHistory: true, importButtonSettings: false, importButtonRatings: true });
+  expect(sanitisePreferences({ usbExport: { importButtonHistory: false, importButtonRatings: false } }).usbExport).toEqual({ xdjR1Support: false, deleteUnlistedMusic: false, maximumCompatibility: false, conversionFormat: "wav", verifyAllFiles: false, importButtonCues: true, importButtonHistory: false, importButtonSettings: false, importButtonRatings: false });
   expect(sanitisePreferences({ usbExport: { importButtonCues: false, importButtonSettings: true } }).usbExport).toMatchObject({ importButtonCues: false, importButtonHistory: true, importButtonSettings: true });
 });
 
@@ -271,4 +303,34 @@ it("keeps the drop cue options in range and falls back to the defaults", () => {
   expect(kept.analysis.dropOptions).toEqual({ sensitivity: "high", memoryEveryBars: 8, cuesBefore: 3, beforeSpacingBars: 8, hotCues: 6, memoryOnDrops: false });
   const bad = sanitisePreferences({ analysis: { dropOptions: { sensitivity: "extreme", memoryEveryBars: -3, hotCues: 99, memoryOnDrops: "no" } } });
   expect(bad.analysis.dropOptions).toEqual(DEFAULT_PREFERENCES.analysis.dropOptions);
+});
+
+// Issue 540: rekordbox 7.2.19 keeps the Playback time setting in 1–60
+// seconds, 60 by default, and reads anything else as the default
+// (`SettingIF::getCurrentPlayedTime` @0x1015d43f8).
+it("keeps the Playback time setting in rekordbox's 1 to 60 seconds, 60 by default", () => {
+  expect(DEFAULT_PREFERENCES.advanced.playbackTime).toBe(60);
+  expect(sanitisePreferences({}).advanced.playbackTime).toBe(60);
+  expect(sanitisePreferences({ advanced: { playbackTime: 1 } }).advanced.playbackTime).toBe(1);
+  expect(sanitisePreferences({ advanced: { playbackTime: 30 } }).advanced.playbackTime).toBe(30);
+  for (const stored of [0, 61, 12.5, "30", null]) {
+    expect(sanitisePreferences({ advanced: { playbackTime: stored } }).advanced.playbackTime).toBe(60);
+  }
+});
+
+it("persists the global R1 preference and defaults old settings to off", () => {
+  expect(sanitisePreferences({}).usbExport.xdjR1Support).toBe(false);
+  expect(sanitisePreferences({ usbExport: { xdjR1Support: true } }).usbExport.xdjR1Support).toBe(true);
+  expect(sanitisePreferences({ usbExport: { xdjR1Support: "true" } }).usbExport.xdjR1Support).toBe(false);
+  let saved: string | null = null;
+  vi.stubGlobal("localStorage", { getItem: () => saved, setItem: (_key: string, value: string) => { saved = value; } });
+  try {
+    savePreferences(sanitisePreferences({ usbExport: { xdjR1Support: true } }));
+    expect(loadPreferences().usbExport.xdjR1Support).toBe(true);
+    savePreferences(sanitisePreferences({ usbExport: { xdjR1Support: false } }));
+    expect(loadPreferences().usbExport.xdjR1Support).toBe(false);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+
 });

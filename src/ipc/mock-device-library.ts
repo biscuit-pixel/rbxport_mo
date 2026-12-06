@@ -35,6 +35,7 @@ interface MockTrack {
    * does not have.
    */
   masterContentId: string | null;
+  path?: string;
 }
 
 /**
@@ -73,7 +74,9 @@ export interface MockImportEntry {
 
 export interface MockDeviceLibraries {
   libraries(path: string): DeviceLibrary[];
+  collectionTracks(path: string, format: DeviceFormat, ids: string[], exportedIds?: readonly string[]): (string | null)[];
   edit(path: string, format: DeviceFormat, edit: DevicePlaylistEdit): DevicePlaylistEditResult;
+  addFiles(path: string, format: DeviceFormat, playlist: string, files: string[]): DevicePlaylistEditResult;
   /** The rows whose track `playlist` already holds, each once. */
   duplicates(path: string, format: DeviceFormat, playlist: string, tracks: string[]): string[];
   /** A playlist's rows in its order, or every track for `"0"`. */
@@ -84,6 +87,13 @@ export interface MockDeviceLibraries {
    * Import Playlist.
    */
   playlist(path: string, format: DeviceFormat, playlist: string): { name: string; entries: MockImportEntry[] };
+  /**
+   * The tempo and length of the stick track a row id names, for its beat
+   * grid; null when no stick holds it. Every track here is analysed, as
+   * an exported track is.
+   */
+  setTempo(row: string, bpmX100: number): boolean;
+  track(row: string): { bpmX100: number; durationSec: number } | null;
 }
 
 /** Depth first from the top level, siblings by sequence then id. */
@@ -103,9 +113,9 @@ function inTreeOrder(nodes: readonly MockNode[]): { node: MockNode; depth: numbe
 }
 
 function trackRow(path: string, track: MockTrack, position: number): RowDto {
-  const fileName = `${track.title}.mp3`;
+  const fileName = track.path?.split("/").pop() ?? `${track.title}.mp3`;
   return {
-    id: `file:${path}/Contents/${track.artist}/${fileName}`,
+    id: `file:${track.path ?? `${path}/Contents/${track.artist}/${fileName}`}`,
     trackNo: position,
     title: track.title,
     artist: track.artist,
@@ -117,7 +127,7 @@ function trackRow(path: string, track: MockTrack, position: number): RowDto {
     key: track.key,
     durationSec: track.durationSec,
     rating: 0,
-    analysed: 0,
+    analysed: 1,
     dateAdded: "2026-10-08",
     releaseDate: "",
     hotCues: [],
@@ -128,6 +138,7 @@ function trackRow(path: string, track: MockTrack, position: number): RowDto {
 }
 
 export function createMockDeviceLibraries(): MockDeviceLibraries {
+  const deviceTracks: MockTrack[] = TRACKS.map((track) => ({ ...track }));
   const sticks = new Map<string, MockLibrary[]>([
     ["/Volumes/TEST", [testLibrary("deviceLibrary"), testLibrary("oneLibrary")]],
   ]);
@@ -137,16 +148,30 @@ export function createMockDeviceLibraries(): MockDeviceLibraries {
     return library;
   };
   const trackByRow = (path: string, row: string): number => {
-    const track = TRACKS.find((t) => trackRow(path, t, 0).id === row);
+    const track = deviceTracks.find((t) => trackRow(path, t, 0).id === row);
     if (!track) throw new Error("Only tracks of this library on the device can go into its playlists.");
     return track.id;
   };
 
   return {
+    setTempo: (row, bpmX100) => {
+      for (const path of sticks.keys()) {
+        const track = deviceTracks.find(t => trackRow(path, t, 0).id === row);
+        if (track && track.bpmX100 !== bpmX100) { track.bpmX100 = bpmX100; return true; }
+      }
+      return false;
+    },
+    track: (row) => {
+      for (const path of sticks.keys()) {
+        const track = deviceTracks.find((t) => trackRow(path, t, 0).id === row);
+        if (track) return { bpmX100: track.bpmX100, durationSec: track.durationSec };
+      }
+      return null;
+    },
     libraries: (path) =>
       (sticks.get(path) ?? []).map((library) => ({
         format: library.format,
-        tracks: TRACKS.length,
+        tracks: deviceTracks.length,
         nodes: inTreeOrder(library.nodes).map(({ node, depth }) => ({
           id: String(node.id),
           parentId: String(node.parent),
@@ -156,8 +181,14 @@ export function createMockDeviceLibraries(): MockDeviceLibraries {
           count: node.folder ? library.nodes.filter((n) => n.parent === node.id).length : node.tracks.length,
         })),
       })),
+    collectionTracks: (path, _format, ids, exportedIds = []) => ids.map((id) => {
+      const track = deviceTracks.find((candidate) => candidate.masterContentId === id)
+        ?? (exportedIds.includes(id) ? deviceTracks.find((candidate) => candidate.id === 5) : undefined);
+      return track ? trackRow(path, track, 0).id : null;
+    }),
     duplicates: (path, format, playlist, rows) => {
       const node = libraryOf(path, format).nodes.find((n) => String(n.id) === playlist && !n.folder);
+      if (!node) throw new Error("That playlist is no longer on the device.");
       const held = new Set<number>();
       return rows.filter((row) => {
         const track = trackByRow(path, row);
@@ -169,11 +200,11 @@ export function createMockDeviceLibraries(): MockDeviceLibraries {
     rows: (path, format, playlist) => {
       const library = libraryOf(path, format);
       const ids = playlist === "0"
-        ? TRACKS.map((t) => t.id)
+        ? deviceTracks.map((t) => t.id)
         : library.nodes.find((n) => String(n.id) === playlist)?.tracks ?? [];
       return ids.flatMap((id, at) => {
-        const track = TRACKS.find((t) => t.id === id);
-        return track ? [trackRow(path, track, at + 1)] : [];
+        const track = deviceTracks.find((t) => t.id === id);
+        return track ? [{ ...trackRow(path, track, at + 1), deviceSource: { path, format, trackId: id } }] : [];
       });
     },
     playlist: (path, format, playlist) => {
@@ -182,10 +213,43 @@ export function createMockDeviceLibraries(): MockDeviceLibraries {
       return {
         name: node.name,
         entries: node.tracks.flatMap((id) => {
-          const track = TRACKS.find((t) => t.id === id);
+          const track = deviceTracks.find((t) => t.id === id);
           return track ? [{ master: track.masterContentId, row: trackRow(path, track, 0) }] : [];
         }),
       };
+    },
+    addFiles: (path, format, playlist, files) => {
+      const libraries = sticks.get(path);
+      if (!libraries || libraries.length !== 2) throw new Error("This device needs both libraries for a USB-only playlist edit.");
+      const [legacy, one] = libraries;
+      if (!legacy || !one || JSON.stringify(legacy.nodes) !== JSON.stringify(one.nodes)) {
+        throw new Error("This device's two libraries differ; a full export would overwrite a device-only edit. Nothing was changed.");
+      }
+      const target = libraryOf(path, format).nodes.find((node) => String(node.id) === playlist && !node.folder);
+      if (!target) throw new Error("That playlist is no longer on the device.");
+      const incoming = files.map((file) => {
+        if (!file.startsWith(`file:${path}/`) || file.includes("/../")) {
+          throw new Error("Only audio files on this device can go into its playlist.");
+        }
+        return file;
+      });
+      let changed = 0;
+      for (const file of incoming) {
+        let track = deviceTracks.find((candidate) => trackRow(path, candidate, 0).id === file);
+        if (!track) {
+          const source = file.slice("file:".length);
+          const fileName = source.split("/").pop() ?? "";
+          track = { id: Math.max(0, ...deviceTracks.map((candidate) => candidate.id)) + 1,
+            title: fileName.replace(/\.[^.]+$/, ""), artist: "", bpmX100: 0, key: "", durationSec: 0,
+            masterContentId: null, path: source };
+          deviceTracks.push(track);
+        }
+        if (!target.tracks.includes(track.id)) {
+          for (const library of libraries) library.nodes.find((node) => node.id === target.id)?.tracks.push(track.id);
+          changed += 1;
+        }
+      }
+      return { id: playlist, changed };
     },
     edit: (path, format, edit) => {
       const library = libraryOf(path, format);

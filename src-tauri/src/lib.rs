@@ -5,8 +5,10 @@
 //! them against a mock app and a fixture library, the way the webview does
 //! against the real one.
 
+pub mod appimage_wayland;
 mod windowfit;
 mod file_drop;
+mod system_dates;
 mod file_drag;
 mod startup;
 mod screen_cache;
@@ -14,6 +16,8 @@ mod sentry;
 #[cfg(test)]
 mod test_stick;
 pub mod analysis;
+mod analysis_extensions;
+mod analysis_pipeline;
 pub mod commands;
 mod usb_import;
 pub mod cues;
@@ -45,10 +49,13 @@ mod preferences;
 mod browse_settings;
 mod protocol;
 mod relocate;
+mod missing_files;
+mod missing_files_request;
 mod sync_window;
 mod report;
 mod scripting;
 mod device_settings;
+mod jog_image;
 pub mod dto;
 mod error;
 pub mod state;
@@ -134,6 +141,12 @@ pub(crate) fn spawn_library_load(app: tauri::AppHandle) {
                         let moved = library.recheck_cloud_paths(&db.track_paths());
                         if moved > 0 {
                             tracing::debug!(moved, "cloud track files moved since the snapshot");
+                        }
+                        // The colour names are not in the snapshot: a rename
+                        // touches no row its fingerprint counts.
+                        match rbl_index::read_color_names(&db) {
+                            Ok(names) => library.set_color_names(names),
+                            Err(e) => tracing::warn!(error = %e, "could not read the colour names"),
                         }
                         let load_ms =
                             u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
@@ -323,6 +336,13 @@ fn window_geometry() -> tauri::plugin::TauriPlugin<tauri::Wry> {
 fn fit_window<R: tauri::Runtime>(window: &tauri::Window<R>) {
     use tauri::{PhysicalPosition, PhysicalSize};
 
+    // Windows' maximized outer frame extends beyond the work area. Moving or
+    // resizing it clears maximization in Tao, undoing the restored state.
+    // An unreadable state is also a reason to leave native geometry alone.
+    if !matches!(window.is_maximized(), Ok(false)) {
+        return;
+    }
+
     // The monitor the window is on, or the primary one when it is off every
     // screen and Tauri cannot say which it belongs to.
     let monitor = match window.current_monitor() {
@@ -395,6 +415,14 @@ pub fn run() {
     let _sentry = sentry::install();
 
     let mut context = tauri::generate_context!();
+    #[cfg(target_os = "macos")]
+    if crate::test_port::data_store().is_some() {
+        for window in &mut context.config_mut().app.windows {
+            // The installed runtime's From<WindowConfig> does not forward
+            // data_store_identifier. Build explicitly below with the setter.
+            window.create = false;
+        }
+    }
     if let Some(args) = browser_args() {
         tracing::debug!(port = %std::env::var(DEVTOOLS_PORT_ENV).unwrap_or_default(), "webview remote debugging on");
         for window in &mut context.config_mut().app.windows {
@@ -428,6 +456,7 @@ pub fn run() {
         .manage(Arc::new(crate::preview::Preview::default()))
         .manage(Arc::new(crate::grid::GridEditor::default()))
         .manage(Arc::new(crate::update::Updates::default()))
+        .manage(Arc::new(crate::missing_files_request::Requests::default()))
         .manage(crate::test_port::TestPort::default())
         .setup(|app| {
             // The system webview runs the whole interface, and on macOS its
@@ -440,6 +469,21 @@ pub fn run() {
                 Err(e) => tracing::warn!(error = %e, "could not read the webview's version"),
             }
             screen_cache::initialize(app.handle());
+            // A write outside the library history (a player over LINK, a cue,
+            // analysis) that ends its Redo branch updates the Edit menu.
+            {
+                let handle = app.handle().clone();
+                app.state::<Arc<AppState>>().on_history_changed(move || {
+                    commands::announce_history(&handle, handle.state::<Arc<AppState>>().inner());
+                });
+            }
+            #[cfg(target_os = "macos")]
+            if let Some(store) = crate::test_port::data_store() {
+                let config = app.config().app.windows.iter().find(|window| window.label == MAIN_WINDOW)
+                    .ok_or_else(|| std::io::Error::other("desktop test main window config is missing"))?;
+                tauri::WebviewWindowBuilder::from_config(app, config)?
+                    .incognito(false).data_store_identifier(store).build()?;
+            }
             // Listens only in a debug build asked to (`RBXPORT_TEST_PORT`).
             crate::test_port::start(app.handle());
             // AppleScript: the bridge to the window, and on macOS the
@@ -483,6 +527,9 @@ pub fn run() {
         // the process stayed alive showing nothing but Preferences (0.5.1 on
         // Windows, where the main window's close box is the way out).
         .on_window_event(|window, event| {
+            if matches!(event, tauri::WindowEvent::CloseRequested { .. } | tauri::WindowEvent::Destroyed) {
+                window.app_handle().state::<Arc<crate::missing_files_request::Requests>>().window_closed(window.label());
+            }
             if window.label() == MAIN_WINDOW && matches!(event, tauri::WindowEvent::CloseRequested { .. }) {
                 for label in [crate::preferences::WINDOW, crate::sync_window::WINDOW, crate::log_window::WINDOW] {
                     if let Some(extra) = window.app_handle().get_webview_window(label) {
@@ -510,12 +557,15 @@ pub fn run() {
             browse_settings::rekordbox_browse_settings,
             startup::startup_milestone,
             startup::show_window,
+            missing_files::open_missing_files,
+            missing_files::missing_files_ready,
             screen_cache::remember_screen_assets,
             file_drop::dropped_file_paths,
             file_drag::drag_tracks,
             menu::set_history_menu,
             menu::set_menu_labels,
             menu::set_menu_enabled,
+            menu::set_menu_targets,
             commands::library_summary,
             commands::disable_read_only,
             new_library::library_problem,
@@ -530,6 +580,7 @@ pub fn run() {
             commands::track_waveform,
             commands::track_pcm_waveform,
             analysis::analyse_track,
+            analysis::analysis_stages,
             analysis::edit_phrase,
             commands::reload_library,
             // Editing. Every one of these is refused while rekordbox is
@@ -554,12 +605,15 @@ pub fn run() {
             commands::deck_unload,
             commands::deck_play,
             commands::deck_set_loop,
+            commands::deck_move_loop,
+            commands::deck_set_active_loop,
             commands::deck_loop_active,
             commands::deck_clear_loop,
             commands::deck_play_after,
             commands::deck_pause,
             commands::deck_seek,
             commands::deck_move,
+            commands::deck_move_grid,
             commands::deck_scrub_begin,
             commands::deck_scrub_to,
             commands::deck_scrub_end,
@@ -598,6 +652,7 @@ pub fn run() {
             commands::preview_stop,
             commands::preview_state,
             commands::track_cues,
+            device_library::device_track_cues,
             // The GRID panel: every one rewrites the track's analysis files
             // and is refused while rekordbox runs, like the edits above.
             grid::grid_state,
@@ -605,9 +660,12 @@ pub fn run() {
             grid::grid_undo,
             grid::grid_redo,
             grid::grid_lock,
+            grid::any_analysis_locked,
             commands::track_phrases,
             commands::track_vocals,
             relocate::missing_tracks,
+            relocate::track_missing,
+            relocate::sort_missing_tracks,
             relocate::remove_missing_tracks,
             commands::unanalysed_tracks,
             commands::find_duplicates,
@@ -638,6 +696,7 @@ pub fn run() {
             commands::create_folder,
             commands::rename_playlist,
             commands::move_playlist,
+            commands::sort_playlist_items,
             commands::delete_playlist,
             commands::undo_edit,
             commands::redo_edit,
@@ -675,6 +734,9 @@ pub fn run() {
             commands::open_url,
             commands::reset_play_count,
             commands::record_play,
+            commands::loaded_rows,
+            commands::played_tracks,
+            commands::reset_played_tracks,
             commands::remove_from_history,
             commands::remove_from_collection,
             commands::reorder_playlist,
@@ -687,6 +749,7 @@ pub fn run() {
             cues::move_hot_cue,
             cues::set_cue_colour,
             cues::set_cue_comment,
+            cues::set_active_loop,
             cues::delete_cue,
             drop_cues::reset_track_cues,
             drop_cues::reset_track_analysis,
@@ -694,6 +757,7 @@ pub fn run() {
             cues::convert_memory_cues_to_hot,
             commands::filter_values,
             device_settings::device_settings,
+            jog_image::jog_image,
             device_settings::write_device_defaults,
             device_settings::save_device_settings,
             device_settings::ensure_device_library,
@@ -701,6 +765,8 @@ pub fn run() {
             explorer::explorer_children,
             device_library::device_libraries,
             device_library::device_playlist_edit,
+            device_library::device_playlist_add_files,
+            device_library::device_playlist_collection_tracks,
             device_library::device_playlist_duplicates,
             device_library::device_playlist_import,
             device_library::device_playlist_import_plan,
@@ -708,11 +774,19 @@ pub fn run() {
             // lists its dropdowns offer, and the fields it may write.
             details::track_details,
             details::selection_details,
+            details::track_playlists,
             details::track_lookups,
             details::set_track_field,
             details::add_artwork,
             details::add_playlist_artwork,
             details::set_my_tags,
+            details::selection_my_tags,
+            details::put_my_tag,
+            details::create_my_tag,
+            details::rename_my_tag,
+            details::delete_my_tag,
+            details::color_names,
+            details::write_my_tag_comments,
             details::clear_artwork,
             // AppleScript's way into the window: it says it is listening,
             // answers what a script asked of it, and mirrors the

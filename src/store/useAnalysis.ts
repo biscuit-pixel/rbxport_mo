@@ -10,6 +10,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { getBackend } from "@/ipc/client";
 import { usePreferences } from "./usePreferences";
 import type { AnalysisResult } from "@/ipc/types";
+import { BUILTIN_ANALYSIS_STAGES, selectedStageOrder } from "@/lib/analysisStages";
 import { bpmRangeLimits, type AnalysisPreferences } from "@/lib/preferences";
 import {
   cancel as cancelQueue,
@@ -56,14 +57,16 @@ export function useAnalysis(
 ): Analysis {
   const stored = usePreferences();
   const storedPreferences = stored.analysis;
-  const { mode, concurrentTracks, firstBeatCue, dropCues, dropOptions, bpmRange, writeKeyTag } = preferences ?? storedPreferences;
+  const { mode, concurrentTracks, firstBeatCue, dropCues, dropOptions, bpmRange, writeKeyTag, detectKey, stageOrder } = preferences ?? storedPreferences;
   // "Write the value to the ID3 tag" is read when a track's analysis is
   // sent, not when it was queued: rekordbox reads `writeKeyInTag` as each
   // analysis completes. The key display format decides the notation.
   const keyTag = useRef<"classic" | "alphanumeric" | undefined>(undefined);
   const keyDisplay = stored.view.keyDisplay;
+  const keyDisplayRef = useRef(keyDisplay);
   useEffect(() => {
     keyTag.current = writeKeyTag ? keyDisplay : undefined;
+    keyDisplayRef.current = keyDisplay;
   }, [writeKeyTag, keyDisplay]);
   const [state, setState] = useState<QueueState>(emptyQueue);
   // The tracks whose request is in flight, so the effect below never sends
@@ -96,7 +99,9 @@ export function useAnalysis(
         try {
           const backend = await getBackend();
           const trackMode = track.analysis?.mode ?? mode;
-          const result = track.drawing
+          const result = keyDisplayRef.current === "alphanumeric"
+            ? await backend.analyseTrack(track.id, trackMode, track.analysis, keyTag.current, track.drawing || undefined, keyDisplayRef.current)
+            : track.drawing
             ? await backend.analyseTrack(track.id, trackMode, track.analysis, keyTag.current, true)
             : keyTag.current
               ? await backend.analyseTrack(track.id, trackMode, track.analysis, keyTag.current)
@@ -114,8 +119,14 @@ export function useAnalysis(
 
   // The preferred settings, for a track queued without the dialog.
   const preferred = useCallback(
-    (): NonNullable<QueueItem["analysis"]> => ({ mode, bpmGrid: true, key: true, highPrecision: true, ...bpmRangeLimits(bpmRange), firstBeatCue, dropCues, dropOptions }),
-    [mode, firstBeatCue, dropCues, dropOptions, bpmRange],
+    (): NonNullable<QueueItem["analysis"]> => {
+      const settings = { mode, bpmGrid: true, key: detectKey, highPrecision: true, ...bpmRangeLimits(bpmRange), firstBeatCue, dropCues, dropOptions };
+      if (!stageOrder?.length) return settings;
+      const order = selectedStageOrder({ ...settings, stageOrder }, BUILTIN_ANALYSIS_STAGES);
+      const defaultOrder = selectedStageOrder(settings, BUILTIN_ANALYSIS_STAGES);
+      return order.every((id, index) => id === defaultOrder[index]) ? settings : { ...settings, stageOrder: order };
+    },
+    [mode, firstBeatCue, dropCues, dropOptions, bpmRange, detectKey, stageOrder],
   );
   const add = useCallback((items: readonly QueueItem[], settings?: QueueItem["analysis"]) => {
     // Capture settings at enqueue time, including automatic imports. Later

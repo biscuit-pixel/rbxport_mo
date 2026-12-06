@@ -10,6 +10,11 @@
 //!
 //! What the writer does with each column is settled in `rbl-db/src/write.rs`;
 //! nothing here chooses a value.
+//!
+//! Each command is one entry in the library history (#504): the cue rows it
+//! changed, read before and after it under the edit gate, so Edit › Undo
+//! puts back exactly those rows and nothing else on the track. A Convert
+//! Memory Cues to Hot Cues is one entry for the whole track.
 
 use std::sync::Arc;
 
@@ -17,9 +22,11 @@ use rbl_index::Cue;
 use serde::Deserialize;
 use tauri::State;
 
-use crate::commands::{blocking, write_error};
+use rbl_db::write::{CueRevision, CueRow};
+
+use crate::commands::{announce_history, blocking, write_error};
 use crate::error::{AppError, AppResult, ErrorKind};
-use crate::state::AppState;
+use crate::state::{AppState, LibraryEdit};
 
 /// Which slot a new cue goes in: `"memory"`, or `{ "hot": "A" }`.
 ///
@@ -80,6 +87,8 @@ pub enum CueEdit {
     Slot { cue: String, kind: CueKind },
     Colour { cue: String, colour: Option<u8> },
     Comment { cue: String, comment: String },
+    /// A memory loop set as, or cleared from being, its track's Active Loop.
+    ActiveLoop { cue: String, on: bool },
     Delete { cue: String },
 }
 
@@ -139,6 +148,13 @@ pub fn apply(writer: &mut rbl_db::write::Writer, edit: CueEdit) -> AppResult<Cue
             }
             Ok(CueChange { track, cue })
         }
+        CueEdit::ActiveLoop { cue, on } => {
+            let track = owner_of(writer, &cue)?;
+            // No rows is an Active Loop already set, or one not set being
+            // cleared: the cue is there, so that is not a missing cue.
+            writer.set_active_loop(&cue, on).map_err(write_error)?;
+            Ok(CueChange { track, cue })
+        }
         CueEdit::Delete { cue } => {
             // Looked up before the delete: a deleted cue no longer reports an
             // owner, and the owner is whose cues the index has to re-read.
@@ -152,6 +168,118 @@ pub fn apply(writer: &mut rbl_db::write::Writer, edit: CueEdit) -> AppResult<Cue
     }
 }
 
+impl CueEdit {
+    /// What Edit › Undo calls this edit: rekordbox's own name for the
+    /// control that makes it where there is one (`Set Memory Cue`,
+    /// `Set Hot Cue`), else what it does.
+    fn label(&self) -> &'static str {
+        match self {
+            Self::Add { kind: CueKind::Memory, .. } => "Set Memory Cue",
+            Self::Add { kind: CueKind::Hot(_), .. } => "Set Hot Cue",
+            Self::AddLoop { .. } => "Set Loop",
+            Self::Move { .. } => "Move Cue",
+            Self::Slot { .. } => "Move Hot Cue",
+            Self::Colour { .. } => "Cue Color",
+            Self::Comment { .. } => "Cue Comment",
+            Self::ActiveLoop { .. } => "Active Loop",
+            Self::Delete { .. } => "Delete Cue",
+        }
+    }
+}
+
+enum MemoryAddition<'a> {
+    Existing(&'a str),
+    Full,
+}
+
+/// The normal MEMORY action's existing 20 ms duplicate policy and ten-row
+/// limit, checked against committed rows rather than a delayed UI refresh.
+fn memory_addition<'a>(before: &'a [CueRow], edit: &CueEdit) -> Option<MemoryAddition<'a>> {
+    let (start, end) = match edit {
+        CueEdit::Add { kind: CueKind::Memory, position_ms, .. } => (*position_ms, None),
+        CueEdit::AddLoop { kind: CueKind::Memory, in_ms, out_ms, beat_loop, .. }
+            if out_ms > in_ms && !beat_loop.is_some_and(|(n, d)| n == 0 || d == 0) => (*in_ms, Some(*out_ms)),
+        _ => return None,
+    };
+    let mut count = 0_usize;
+    let mut nearest: Option<(&str, u32)> = None;
+    for (id, from, to) in before.iter().filter_map(CueRow::memory_entry) {
+        count += 1;
+        let distance = from.abs_diff(start);
+        if distance > 20 { continue }
+        let out_distance = match end {
+            Some(out) if to > from && to.abs_diff(out) <= 20 => to.abs_diff(out),
+            None if to <= from => 0,
+            _ => continue,
+        };
+        let distance = distance + out_distance;
+        if nearest.is_none_or(|(old, delta)| (distance, id) < (delta, old)) {
+            nearest = Some((id, distance));
+        }
+    }
+    nearest.map(|(id, _)| MemoryAddition::Existing(id))
+        .or_else(|| (count >= 10).then_some(MemoryAddition::Full))
+}
+
+/// [`apply`], with the rows it changed: the track's cue rows read before
+/// and after through the same writer, which the caller holds under the edit
+/// gate, so nothing else's change is mistaken for this edit's.
+pub fn apply_recorded(writer: &mut rbl_db::write::Writer, edit: CueEdit) -> AppResult<(CueChange, CueRevision)> {
+    let track = match &edit {
+        CueEdit::Add { track, .. } | CueEdit::AddLoop { track, .. } => track.clone(),
+        CueEdit::Move { cue, .. }
+        | CueEdit::Slot { cue, .. }
+        | CueEdit::Colour { cue, .. }
+        | CueEdit::Comment { cue, .. }
+        | CueEdit::ActiveLoop { cue, .. }
+        | CueEdit::Delete { cue } => owner_of(writer, cue)?,
+    };
+    let before = writer.cue_rows(&track).map_err(write_error)?;
+    // The pad may still look empty while its prior write's cue refetch is
+    // pending. A normal add never replaces an occupied hot slot. Explicit
+    // moves/player persistence/imports retain their separate writer contracts.
+    let hot = match &edit {
+        CueEdit::Add { kind: CueKind::Hot(letter), .. } => Some(*letter),
+        CueEdit::AddLoop { kind: CueKind::Hot(letter), in_ms, out_ms, beat_loop, .. }
+            if out_ms > in_ms && !beat_loop.is_some_and(|(n, d)| n == 0 || d == 0) => Some(*letter),
+        _ => None,
+    };
+    if let Some(letter) = hot {
+        let kind = CueKind::Hot(letter).number()?;
+        if before.iter().any(|row| row.hot_kind() == Some(kind)) {
+            // Retain the writer's existing refusal for an orphan/deleted owner.
+            let live: bool = writer.library().connection().query_row(
+                "SELECT EXISTS(SELECT 1 FROM djmdContent WHERE ID = ?1 AND rb_local_deleted = 0)",
+                [&track], |row| row.get(0),
+            ).map_err(|error| write_error(error.into()))?;
+            if live {
+                return Err(AppError::new(ErrorKind::Conflict, format!("Hot Cue {letter} has been set since")));
+            }
+        }
+    }
+    if let Some(addition) = memory_addition(&before, &edit) {
+        // A no-op must not waive add_cue's existing live-track requirement.
+        // New additions retain the writer's normal owner check unchanged.
+        let live: bool = writer.library().connection().query_row(
+            "SELECT EXISTS(SELECT 1 FROM djmdContent WHERE ID = ?1 AND rb_local_deleted = 0)",
+            [&track], |row| row.get(0),
+        ).map_err(|error| write_error(error.into()))?;
+        if live {
+            let cue = match addition {
+                MemoryAddition::Existing(id) => id.to_owned(),
+                MemoryAddition::Full => return Err(AppError::new(ErrorKind::Conflict,
+                    "A track can have at most 10 memory cues or loops.")),
+            };
+            let revision = CueRevision::between(&track, &[], &[]);
+            return Ok((CueChange { track, cue }, revision));
+        }
+    }
+    let change = apply(writer, edit)?;
+    let after = writer.cue_rows(&change.track).map_err(write_error)?;
+    let revision = CueRevision::between(&change.track, &before, &after);
+    Ok((change, revision))
+}
+
 fn owner_of(writer: &rbl_db::write::Writer, cue: &str) -> AppResult<String> {
     writer
         .cue_owner(cue)
@@ -159,23 +287,47 @@ fn owner_of(writer: &rbl_db::write::Writer, cue: &str) -> AppResult<String> {
         .ok_or_else(|| AppError::new(ErrorKind::NotFound, format!("no cue {cue}")))
 }
 
-/// Opens the writer, applies one edit, re-reads that track's cues, and tells
-/// the interface which track changed.
+/// Where an edit's history goes: its own entry, or folded into a
+/// conversion's, which records the whole track's as one at the end.
+enum Record {
+    Entry,
+    Into(Arc<parking_lot::Mutex<Option<CueRevision>>>),
+}
+
+/// Opens the writer, applies one edit, records it, re-reads that track's
+/// cues, and tells the interface which track changed.
 async fn edit_cues<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,
     state: State<'_, Arc<AppState>>,
     name: &'static str,
     edit: CueEdit,
+    record: Record,
 ) -> AppResult<CueChange> {
     let library = state.library()?;
-    let state = Arc::clone(&state);
+    let writing = Arc::clone(&state);
+    let label = edit.label();
+    let recorded = matches!(record, Record::Entry);
     let change = blocking(name, move || {
+        let state = writing;
+        // Held from the write until the entry is recorded, so no Undo runs
+        // in between and finds rows the history does not know of yet.
+        let _gate = state.edit_gate.lock();
         // `apply` answers with the interface's error; the writer's own
         // refusals are carried out of the closure and mapped the same way.
-        let change = match state.write(|writer| Ok(apply(writer, edit))) {
+        // The history-owning write: this edit records itself, so it is not
+        // a write outside the history that ends the Redo branch on its own.
+        let (change, revision) = match state.write_history_then(|writer| Ok(apply_recorded(writer, edit)), |_, applied| Ok(applied)) {
             Ok(applied) => applied?,
             Err(refused) => return Err(write_error(refused)),
         };
+        match record {
+            Record::Entry if !revision.is_empty() => state.edit_history.lock().record(LibraryEdit::Cues(revision), label),
+            Record::Entry => {}
+            Record::Into(whole) => match &mut *whole.lock() {
+                Some(earlier) => earlier.extend(revision),
+                slot @ None => *slot = Some(revision),
+            },
+        }
         // The writer held the file read-write; `write` has closed it before
         // the read-only handle below opens, as an edit in `commands.rs` is.
         let db = state.open_read_only().map_err(write_error)?;
@@ -187,6 +339,9 @@ async fn edit_cues<R: tauri::Runtime>(
     // The track's id, well inside the 1 KB event cap. Every deck showing the
     // track refetches its cues; nothing else has anything to do.
     let _ = tauri::Emitter::emit(&app, "cues:changed", &change.track);
+    if recorded {
+        announce_history(&app, &state);
+    }
     Ok(change)
 }
 
@@ -198,7 +353,7 @@ pub async fn add_cue<R: tauri::Runtime>(
     kind: CueKind,
     position_ms: u32,
 ) -> AppResult<String> {
-    edit_cues(app, state, "add_cue", CueEdit::Add { track, kind, position_ms })
+    edit_cues(app, state, "add_cue", CueEdit::Add { track, kind, position_ms }, Record::Entry)
         .await
         .map(|change| change.cue)
 }
@@ -219,7 +374,7 @@ pub async fn add_loop<R: tauri::Runtime>(
 ) -> AppResult<String> {
     let beat_loop = beats.map(beat_fraction).transpose()?;
     let edit = CueEdit::AddLoop { track, kind, in_ms, out_ms, beat_loop };
-    edit_cues(app, state, "add_loop", edit).await.map(|change| change.cue)
+    edit_cues(app, state, "add_loop", edit, Record::Entry).await.map(|change| change.cue)
 }
 
 /// A beat loop length as rekordbox's `StAutoBeatLoop` holds it: 4 beats is
@@ -248,7 +403,7 @@ pub async fn move_cue<R: tauri::Runtime>(
     cue: String,
     position_ms: u32,
 ) -> AppResult<()> {
-    edit_cues(app, state, "move_cue", CueEdit::Move { cue, position_ms }).await.map(|_| ())
+    edit_cues(app, state, "move_cue", CueEdit::Move { cue, position_ms }, Record::Entry).await.map(|_| ())
 }
 
 /// Moves a hot cue to another pad slot, shifting the cues between the two by one.
@@ -256,21 +411,31 @@ pub async fn move_cue<R: tauri::Runtime>(
 pub async fn move_hot_cue<R: tauri::Runtime>(
     app: tauri::AppHandle<R>, state: State<'_, Arc<AppState>>, cue: String, kind: CueKind,
 ) -> AppResult<()> {
-    edit_cues(app, state, "move_hot_cue", CueEdit::Slot { cue, kind }).await.map(|_| ())
+    edit_cues(app, state, "move_hot_cue", CueEdit::Slot { cue, kind }, Record::Entry).await.map(|_| ())
 }
 
 #[tauri::command]
 pub async fn set_cue_colour<R: tauri::Runtime>(
     app: tauri::AppHandle<R>, state: State<'_, Arc<AppState>>, cue: String, colour: Option<u8>,
 ) -> AppResult<()> {
-    edit_cues(app, state, "set_cue_colour", CueEdit::Colour { cue, colour }).await.map(|_| ())
+    edit_cues(app, state, "set_cue_colour", CueEdit::Colour { cue, colour }, Record::Entry).await.map(|_| ())
 }
 
 #[tauri::command]
 pub async fn set_cue_comment<R: tauri::Runtime>(
     app: tauri::AppHandle<R>, state: State<'_, Arc<AppState>>, cue: String, comment: String,
 ) -> AppResult<()> {
-    edit_cues(app, state, "set_cue_comment", CueEdit::Comment { cue, comment }).await.map(|_| ())
+    edit_cues(app, state, "set_cue_comment", CueEdit::Comment { cue, comment }, Record::Entry).await.map(|_| ())
+}
+
+/// Sets a memory loop as its track's Active Loop, or clears it: the MEMORY
+/// panel's loop button, as rekordbox's is. Setting one clears the track's
+/// previous Active Loop.
+#[tauri::command]
+pub async fn set_active_loop<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>, state: State<'_, Arc<AppState>>, cue: String, on: bool,
+) -> AppResult<()> {
+    edit_cues(app, state, "set_active_loop", CueEdit::ActiveLoop { cue, on }, Record::Entry).await.map(|_| ())
 }
 
 #[tauri::command]
@@ -279,7 +444,7 @@ pub async fn delete_cue<R: tauri::Runtime>(
     state: State<'_, Arc<AppState>>,
     cue: String,
 ) -> AppResult<()> {
-    edit_cues(app, state, "delete_cue", CueEdit::Delete { cue }).await.map(|_| ())
+    edit_cues(app, state, "delete_cue", CueEdit::Delete { cue }, Record::Entry).await.map(|_| ())
 }
 
 /// Convert Memory Cues to Hot Cues: each memory cue of the track, in order
@@ -299,17 +464,36 @@ pub async fn convert_memory_cues_to_hot<R: tauri::Runtime>(
     };
     let cues = library.cues_of(row);
     let plan = conversion_plan(&cues);
+    // Each cue is written and announced as it is made; the history gets the
+    // whole conversion as one entry once they are, or as far as it got.
+    let whole = Arc::new(parking_lot::Mutex::new(None));
     let mut made = 0;
+    let mut outcome = Ok(());
     for (kind, position_ms, out_ms) in plan {
         let edit = if out_ms > position_ms {
             CueEdit::AddLoop { track: track.clone(), kind: CueKind::Hot(kind), in_ms: position_ms, out_ms, beat_loop: None }
         } else {
             CueEdit::Add { track: track.clone(), kind: CueKind::Hot(kind), position_ms }
         };
-        edit_cues(app.clone(), state.clone(), "convert_memory_cues_to_hot", edit).await?;
+        let record = Record::Into(Arc::clone(&whole));
+        if let Err(error) = edit_cues(app.clone(), state.clone(), "convert_memory_cues_to_hot", edit, record).await {
+            outcome = Err(error);
+            break;
+        }
         made += 1;
     }
-    Ok(made)
+    let revision = whole.lock().take();
+    if let Some(revision) = revision.filter(|revision| !revision.is_empty()) {
+        let writing = Arc::clone(&state);
+        blocking("convert_memory_cues_to_hot", move || {
+            let _gate = writing.edit_gate.lock();
+            writing.edit_history.lock().record(LibraryEdit::Cues(revision), "Convert Memory Cues to Hot Cues");
+            Ok(())
+        })
+        .await?;
+        announce_history(&app, &state);
+    }
+    outcome.map(|()| made)
 }
 
 /// Which hot cue each memory cue becomes: `(letter, in, out)`, memory cues
@@ -338,7 +522,7 @@ mod tests {
     use rbl_db::{Library as Db, OpenMode};
 
     struct Fixture {
-        _dir: tempfile::TempDir,
+        dir: tempfile::TempDir,
         writer: Writer,
         library: rbl_index::Library,
     }
@@ -349,7 +533,7 @@ mod tests {
         let writer = Writer::open(location.clone(), dir.path().join("backups")).expect("writer");
         let db = Db::open(location, OpenMode::ReadOnly).expect("read-only");
         let (library, _) = rbl_index::load(&db).expect("index");
-        Fixture { _dir: dir, writer, library }
+        Fixture { dir, writer, library }
     }
 
     impl Fixture {
@@ -392,6 +576,151 @@ mod tests {
     }
 
     #[test]
+    fn a_completed_memory_save_is_idempotent_before_the_client_refreshes() {
+        let mut f = open();
+        let track = track_id(1);
+        let edit = CueEdit::AddLoop { track: track.clone(), kind: CueKind::Memory,
+            in_ms: 30_000, out_ms: 32_000, beat_loop: Some((4, 1)) };
+        let (first, revision) = apply_recorded(&mut f.writer, edit.clone()).unwrap();
+        assert!(!revision.is_empty());
+        let committed = f.writer.cue_rows(&track).unwrap();
+        let (repeated, repeated_revision) = apply_recorded(&mut f.writer, edit).unwrap();
+        assert_eq!(repeated.cue, first.cue, "a stale client receives the committed ID");
+        assert!(repeated_revision.is_empty(), "nothing new to record in Undo");
+        assert_eq!(f.writer.cue_rows(&track).unwrap(), committed);
+        f.writer.undo_cue_revision(&revision).unwrap();
+        f.reload(&track);
+        assert!(f.cues(&track).is_empty(), "one Undo removes the one saved loop");
+        f.writer.redo_cue_revision(&revision).unwrap();
+        f.reload(&track);
+        assert_eq!(f.cues(&track).len(), 1);
+    }
+
+    #[test]
+    fn memory_additions_use_committed_point_loop_and_twenty_ms_rules() {
+        let mut f = open();
+        let track = track_id(1);
+        let (saved_loop, _) = apply_recorded(&mut f.writer, CueEdit::AddLoop {
+            track: track.clone(), kind: CueKind::Memory, in_ms: 30_000,
+            out_ms: 32_000, beat_loop: Some((4, 1)) }).unwrap();
+        let (point, _) = apply_recorded(&mut f.writer, CueEdit::Add {
+            track: track.clone(), kind: CueKind::Memory, position_ms: 30_000 }).unwrap();
+        assert_ne!(point.cue, saved_loop.cue, "a point and loop may share their IN");
+        for (edit, expected) in [
+            (CueEdit::Add { track: track.clone(), kind: CueKind::Memory, position_ms: 30_020 }, point.cue),
+            (CueEdit::AddLoop { track: track.clone(), kind: CueKind::Memory,
+                in_ms: 30_020, out_ms: 32_020, beat_loop: Some((8, 1)) }, saved_loop.cue.clone()),
+        ] {
+            let (matched, revision) = apply_recorded(&mut f.writer, edit).unwrap();
+            assert_eq!(matched.cue, expected);
+            assert!(revision.is_empty());
+        }
+        apply_recorded(&mut f.writer, CueEdit::ActiveLoop { cue: saved_loop.cue.clone(), on: true }).unwrap();
+        let active = f.writer.cue_rows(&track).unwrap();
+        let (matched, revision) = apply_recorded(&mut f.writer, CueEdit::AddLoop {
+            track: track.clone(), kind: CueKind::Memory, in_ms: 30_000,
+            out_ms: 32_000, beat_loop: None }).unwrap();
+        assert_eq!(matched.cue, saved_loop.cue);
+        assert!(revision.is_empty());
+        assert_eq!(f.writer.cue_rows(&track).unwrap(), active, "active/colour/beat metadata is untouched");
+        let (_, revision) = apply_recorded(&mut f.writer, CueEdit::AddLoop {
+            track: track.clone(), kind: CueKind::Memory, in_ms: 30_021,
+            out_ms: 32_021, beat_loop: None }).unwrap();
+        assert!(!revision.is_empty(), "21 ms remains a distinct loop");
+    }
+
+    #[test]
+    fn a_stale_memory_view_cannot_write_an_eleventh_entry() {
+        let mut f = open();
+        let track = track_id(1);
+        for index in 0..9 {
+            apply(&mut f.writer, CueEdit::Add { track: track.clone(), kind: CueKind::Memory,
+                position_ms: index * 1000 }).unwrap();
+        }
+        let (tenth, _) = apply_recorded(&mut f.writer, CueEdit::AddLoop {
+            track: track.clone(), kind: CueKind::Memory, in_ms: 30_000,
+            out_ms: 32_000, beat_loop: Some((4, 1)) }).unwrap();
+        // Kind 4 is also a memory entry, as a legacy Active Loop is read.
+        f.writer.library().connection().execute("UPDATE djmdCue SET Kind = 4 WHERE ID = ?1", [&tenth.cue]).unwrap();
+        let committed = f.writer.cue_rows(&track).unwrap();
+        let error = apply_recorded(&mut f.writer, CueEdit::AddLoop {
+            track: track.clone(), kind: CueKind::Memory, in_ms: 40_000,
+            out_ms: 42_000, beat_loop: Some((4, 1)) }).unwrap_err();
+        assert_eq!(error.kind, ErrorKind::Conflict);
+        assert_eq!(error.message, "A track can have at most 10 memory cues or loops.");
+        assert_eq!(f.writer.cue_rows(&track).unwrap(), committed);
+        let point_error = apply_recorded(&mut f.writer, CueEdit::Add {
+            track: track.clone(), kind: CueKind::Memory, position_ms: 99_000 }).unwrap_err();
+        assert_eq!(point_error.kind, ErrorKind::Conflict);
+        // Invalid input keeps the writer's existing refusal, even at capacity.
+        let invalid = apply_recorded(&mut f.writer, CueEdit::AddLoop {
+            track: track.clone(), kind: CueKind::Memory, in_ms: 40_000,
+            out_ms: 39_000, beat_loop: None }).unwrap_err();
+        assert_eq!(invalid.kind, ErrorKind::ReadOnly);
+        let (same, revision) = apply_recorded(&mut f.writer, CueEdit::AddLoop {
+            track: track.clone(), kind: CueKind::Memory, in_ms: 30_000,
+            out_ms: 32_000, beat_loop: Some((4, 1)) }).unwrap();
+        assert_eq!(same.cue, tenth.cue);
+        assert!(revision.is_empty(), "a duplicate at the limit still creates nothing");
+        apply_recorded(&mut f.writer, CueEdit::Add { track: track.clone(),
+            kind: CueKind::Hot('A'), position_ms: 99_000 }).unwrap();
+        apply_recorded(&mut f.writer, CueEdit::Delete { cue: tenth.cue }).unwrap();
+        let (_, revision) = apply_recorded(&mut f.writer, CueEdit::AddLoop {
+            track: track.clone(), kind: CueKind::Memory, in_ms: 40_000,
+            out_ms: 42_000, beat_loop: Some((4, 1)) }).unwrap();
+        assert!(!revision.is_empty(), "hot and deleted rows do not fill the memory list");
+    }
+
+    #[test]
+    fn memory_plain_sentinels_match_the_current_cue_decoder() {
+        use rusqlite::types::Value;
+        let mut f = open();
+        let track = track_id(1);
+        let saved = apply(&mut f.writer, CueEdit::Add { track: track.clone(),
+            kind: CueKind::Memory, position_ms: 30_000 }).unwrap();
+        for (from, out, expected) in [
+            (Value::Integer(30_000), Value::Integer(-1), 30_000),
+            (Value::Integer(-1), Value::Integer(-1), 0),
+            (Value::Null, Value::Null, 0),
+            (Value::Integer(4_294_967_296), Value::Null, 0),
+            (Value::Integer(30_000), Value::Integer(4_294_967_296), 30_000),
+            (Value::Real(30_000.9), Value::Integer(-1), 30_000),
+            (Value::Text("30000.9".into()), Value::Text("-1".into()), 30_000),
+            (Value::Blob(vec![1]), Value::Blob(vec![2]), 0),
+        ] {
+            f.writer.library().connection().execute("UPDATE djmdCue SET InMsec = ?1, OutMsec = ?2 WHERE ID = ?3",
+                (&from, &out, &saved.cue)).unwrap();
+            f.reload(&track);
+            assert_eq!(f.cues(&track)[0].position_ms, expected);
+            assert_eq!(f.cues(&track)[0].out_ms, 0);
+            let committed = f.writer.cue_rows(&track).unwrap();
+            let (same, revision) = apply_recorded(&mut f.writer, CueEdit::Add {
+                track: track.clone(), kind: CueKind::Memory, position_ms: expected }).unwrap();
+            assert_eq!(same.cue, saved.cue);
+            assert!(revision.is_empty());
+            assert_eq!(f.writer.cue_rows(&track).unwrap(), committed, "canonical comparisons never rewrite the source fields");
+        }
+    }
+
+    #[test]
+    fn memory_noops_preserve_owner_checks_and_raw_write_contracts() {
+        let mut f = open();
+        let track = track_id(1);
+        let edit = CueEdit::AddLoop { track: track.clone(), kind: CueKind::Memory,
+            in_ms: 20_000, out_ms: 22_000, beat_loop: None };
+        apply_recorded(&mut f.writer, edit.clone()).unwrap();
+        // The raw writer/apply API retains its separate contract.
+        apply(&mut f.writer, edit.clone()).unwrap();
+        f.reload(&track);
+        assert_eq!(f.cues(&track).len(), 2);
+        f.writer.library().connection().execute("UPDATE djmdContent SET rb_local_deleted = 1 WHERE ID = ?1", [&track]).unwrap();
+        let before = f.writer.cue_rows(&track).unwrap();
+        let error = apply_recorded(&mut f.writer, edit).unwrap_err();
+        assert_eq!(error.kind, ErrorKind::ReadOnly, "an orphan cue must not bypass add's live owner check");
+        assert_eq!(f.writer.cue_rows(&track).unwrap(), before);
+    }
+
+    #[test]
     fn a_memory_loop_saved_from_an_auto_beat_loop_reloads_as_a_memory_loop() {
         // #411: MEMORY during an Auto Beat Loop of half a beat, then the
         // track's cues re-read as a reload would.
@@ -420,6 +749,47 @@ mod tests {
             .query_row("SELECT BeatLoopSize FROM djmdCue WHERE ID = ?1", [&change.cue], |r| r.get(0))
             .unwrap();
         assert_eq!(size, (1 << 16) | 2);
+    }
+
+    #[test]
+    fn the_memory_loop_button_moves_the_active_loop_and_the_index_follows() {
+        // #577: rekordbox's MEMORY row loop button turns a memory loop into
+        // the track's Active Loop (Kind 4), the previous one back to 0.
+        let mut f = open();
+        let track = track_id(1);
+        let add = |f: &mut Fixture, in_ms| {
+            apply(
+                &mut f.writer,
+                CueEdit::AddLoop { track: track.clone(), kind: CueKind::Memory, in_ms, out_ms: in_ms + 1_875, beat_loop: Some((4, 1)) },
+            )
+            .unwrap()
+            .cue
+        };
+        let first = add(&mut f, 10_000);
+        let second = add(&mut f, 40_000);
+        let active = |f: &Fixture| -> Vec<u32> {
+            f.cues(&track).iter().filter(|c| c.is_active_loop()).map(|c| c.position_ms).collect()
+        };
+
+        let change = apply(&mut f.writer, CueEdit::ActiveLoop { cue: first.clone(), on: true }).unwrap();
+        assert_eq!(change.track, track);
+        f.reload(&track);
+        assert_eq!(active(&f), [10_000]);
+        assert!(f.cues(&track).iter().all(Cue::is_memory), "still both memory loops");
+
+        apply(&mut f.writer, CueEdit::ActiveLoop { cue: second.clone(), on: true }).unwrap();
+        f.reload(&track);
+        assert_eq!(active(&f), [40_000]);
+
+        // Clearing the one that is not set is not an error: the button and
+        // the database already agree.
+        apply(&mut f.writer, CueEdit::ActiveLoop { cue: first, on: false }).unwrap();
+        apply(&mut f.writer, CueEdit::ActiveLoop { cue: second, on: false }).unwrap();
+        f.reload(&track);
+        assert_eq!(active(&f), [] as [u32; 0]);
+
+        let missing = apply(&mut f.writer, CueEdit::ActiveLoop { cue: "424242".into(), on: true }).unwrap_err();
+        assert_eq!(missing.kind, ErrorKind::NotFound);
     }
 
     #[test]
@@ -495,6 +865,50 @@ mod tests {
         assert_eq!(cues[0].out_ms, 0);
         assert!(cues[1].is_memory());
         assert_eq!((cues[1].position_ms, cues[1].out_ms), (8_000, 12_000));
+    }
+
+    #[test]
+    fn a_saved_hot_loop_survives_reload_without_changing_a_plain_hot_cue() {
+        // #491: an empty hot pad pressed during a playing loop sends AddLoop.
+        // The same track must still expose both ends when cues are reloaded.
+        let mut f = open();
+        let track = track_id(1);
+        let looped = apply(
+            &mut f.writer,
+            CueEdit::AddLoop {
+                track: track.clone(),
+                kind: CueKind::Hot('C'),
+                in_ms: 8_000,
+                out_ms: 12_000,
+                beat_loop: Some((8, 1)),
+            },
+        )
+        .unwrap();
+        apply(
+            &mut f.writer,
+            CueEdit::Add { track: track.clone(), kind: CueKind::Hot('D'), position_ms: 15_000 },
+        )
+        .unwrap();
+
+        let stored: (i64, i64, i64, i64) = f.writer.library().connection().query_row(
+            "SELECT Kind, InMsec, OutMsec, BeatLoopSize FROM djmdCue WHERE ID = ?1",
+            [&looped.cue],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        ).unwrap();
+        assert_eq!(stored, (3, 8_000, 12_000, (8 << 16) | 1));
+
+        f.reload(&track);
+        let cues = f.cues(&track);
+        assert_eq!(cues.len(), 2);
+        assert_eq!((cues[0].hot_letter(), cues[0].position_ms, cues[0].out_ms), (Some('C'), 8_000, 12_000));
+        assert_eq!((cues[1].hot_letter(), cues[1].position_ms, cues[1].out_ms), (Some('D'), 15_000, 0));
+
+        // Rebuild the index as an app restart would, using the disposable DB.
+        let db = Db::open(f.writer.library().location().clone(), OpenMode::ReadOnly).unwrap();
+        let (reopened, _) = rbl_index::load(&db).unwrap();
+        let cues = reopened.cues_of(reopened.row_of(&track).unwrap());
+        assert_eq!((cues[0].hot_letter(), cues[0].position_ms, cues[0].out_ms), (Some('C'), 8_000, 12_000));
+        assert_eq!((cues[1].hot_letter(), cues[1].position_ms, cues[1].out_ms), (Some('D'), 15_000, 0));
     }
 
     #[test]
@@ -580,8 +994,44 @@ mod tests {
     }
 
     #[test]
+    fn device_and_loose_file_ids_cannot_write_collection_cues() {
+        let mut f = open();
+        let audio = f.dir.path().join("loose.wav");
+        // A disposable PCM WAV exists, but is not a collection content ID.
+        let mut wav = Vec::new();
+        wav.extend_from_slice(b"RIFF");
+        wav.extend_from_slice(&38_u32.to_le_bytes());
+        wav.extend_from_slice(b"WAVEfmt ");
+        wav.extend_from_slice(&16_u32.to_le_bytes());
+        wav.extend_from_slice(&1_u16.to_le_bytes());
+        wav.extend_from_slice(&1_u16.to_le_bytes());
+        wav.extend_from_slice(&44_100_u32.to_le_bytes());
+        wav.extend_from_slice(&88_200_u32.to_le_bytes());
+        wav.extend_from_slice(&2_u16.to_le_bytes());
+        wav.extend_from_slice(&16_u16.to_le_bytes());
+        wav.extend_from_slice(b"data");
+        wav.extend_from_slice(&2_u32.to_le_bytes());
+        wav.extend_from_slice(&0_i16.to_le_bytes());
+        std::fs::write(&audio, wav).unwrap();
+        let file = format!("file:{}", audio.display());
+        let snapshot = |writer: &Writer| writer.library().connection().query_row(
+            "SELECT (SELECT COUNT(*) FROM djmdCue), (SELECT MAX(rb_local_usn) FROM djmdContent)",
+            [], |r| Ok((r.get::<_, u32>(0)?, r.get::<_, i64>(1)?))).unwrap();
+        let before = snapshot(&f.writer);
+        for edit in [
+            CueEdit::Add { track: file.clone(), kind: CueKind::Hot('A'), position_ms: 100 },
+            CueEdit::AddLoop { track: file.clone(), kind: CueKind::Memory, in_ms: 100, out_ms: 500, beat_loop: None },
+        ] {
+            let refused = apply(&mut f.writer, edit).unwrap_err();
+            assert_eq!(refused.kind, ErrorKind::ReadOnly);
+            assert!(refused.message.contains(&file));
+            assert_eq!(snapshot(&f.writer), before);
+        }
+    }
+
+    #[test]
     fn memory_cues_take_the_free_hot_slots_in_order_of_position() {
-        let cue = |id: u32, kind: u8, position_ms: u32, out_ms: u32| Cue { id, position_ms, out_ms, kind, colour: 0 };
+        let cue = |id: u32, kind: u8, position_ms: u32, out_ms: u32| Cue { id, position_ms, out_ms, kind, colour: 0, memory_colour: None };
         // B is taken; a loop and two plain memory cues, out of order.
         let cues = vec![cue(1, 2, 5_000, 0), cue(2, 0, 30_000, 0), cue(3, 0, 10_000, 14_000), cue(4, 0, 1_000, 0)];
         assert_eq!(conversion_plan(&cues), vec![('A', 1_000, 0), ('C', 10_000, 14_000), ('D', 30_000, 0)]);
@@ -591,3 +1041,7 @@ mod tests {
         assert_eq!(conversion_plan(&[cue(1, 1, 0, 0)]), [] as [(char, u32, u32); 0]);
     }
 }
+
+#[cfg(test)]
+#[path = "cue_hot_slots_tests.rs"]
+mod hot_slots_tests;

@@ -10,10 +10,11 @@
  * the same way: a hand-edited value, a value from a build that spelt a choice
  * differently, or nothing at all must each come back as a working set.
  */
+import { legacyAnalysisOrder } from "./analysisChoice";
 import { ANALYSIS_SLOTS, SLOTS } from "./queue";
 import { KEY_PRESETS, type KeyPreset } from "./keyPresets";
 import type { KeyChord } from "./shortcuts";
-import { toCamelot, type TrafficLightReach } from "./camelot";
+import { fromCamelot, toCamelot, type TrafficLightReach } from "./camelot";
 import type {
   DropCueOptions, KeyDisplay, MenuSlot, OverviewWaveform, WaveformColor, WaveformPosition,
 } from "@/ipc/types";
@@ -80,6 +81,8 @@ export function quantizeFraction(value: QuantizeBeat): number {
 export const BROWSE_SCALE_STEPS = 5;
 export const BROWSE_SCALES: readonly number[] = [0.8, 0.9, 1, 1.15, 1.3];
 export const BROWSE_SCALE_DEFAULT = 2;
+export const BROWSE_ICON_SIZES = [12, 16, 20, 24, 32] as const;
+const LEGACY_BROWSE_ICON_SIZES = [12, 12, 16, 24, 32] as const;
 
 export function browseScale(step: number): number {
   return BROWSE_SCALES[step] ?? 1;
@@ -125,6 +128,8 @@ export interface ViewPreferences {
   browseBold: boolean;
   /** Browse › Line Space, as a slider stop 0 to 4. */
   browseLineSpace: number;
+  /** Browse › Sidebar Icon Size, in CSS pixels. */
+  browseIconSize: (typeof BROWSE_ICON_SIZES)[number];
   /** Key display format: `Ebm` or `2A`. */
   keyDisplay: KeyDisplay;
   /** How the browser's Key column is ordered. */
@@ -164,14 +169,21 @@ export interface ViewPreferences {
   beatCount: BeatCount;
   /**
    * Display Type › Click on the waveform for PLAY and CUE. On, a click on
-   * the enlarged waveform moves the playhead there, sets the cue there when
-   * the deck is stopped, and plays; the window's switch is "Disable", so
-   * this is stored the way round the deck reads it.
+   * the enlarged waveform plays a stopped deck, and pauses a playing one
+   * and takes the playhead as its cue point; the head does not move for a
+   * click. The window's switch is "Disable", so this is stored the way
+   * round the deck reads it.
    */
   waveformClick: boolean;
 }
 
 export interface AudioPreferences {
+  /**
+   * The output device's stable id, or `null` for the system default. It is
+   * kept even while that device is unplugged: the engine falls back to the
+   * default for the time being and uses it again when it returns.
+   */
+  outputDevice: string | null;
   sampleRate: SampleRate;
   /** Frames per device buffer; one of `BUFFER_SIZES`. */
   bufferSize: number;
@@ -219,6 +231,14 @@ export interface AnalysisPreferences {
    * default, as it is in rekordbox.
    */
   writeKeyTag: boolean;
+  /**
+   * Key Analysis > "Analyze key": off keeps the keys a track already has, such
+   * as ones from Mixed In Key, for automatic analysis and as the default of
+   * the Analysis Setting window's KEY box. On by default.
+   */
+  detectKey: boolean;
+  /** Preferred order across built-in and registered analysis stages. */
+  stageOrder?: string[];
 }
 
 /**
@@ -290,6 +310,14 @@ export interface AdvancedPreferences {
   relocateVideo: boolean;
   relocateDesktop: boolean;
   relocateUserFolders: boolean;
+  /**
+   * Browse › My Tag › Add "My Tag" to the "Comments" (#605): a track's My
+   * Tags are written after its comment in a slash-star block
+   * (`Comment /* Peak / Warm-up`, then a closing star-slash), as rekordbox's
+   * `writeMytag` does. Off by default, as it is in rekordbox. The switch
+   * rewrites every tagged track's comment before it changes.
+   */
+  myTagComments: boolean;
   /** Library Protection: refuse every edit, whatever rekordbox is doing. */
   protectLibrary: boolean;
   /** Edit Library › Double-click to edit; off is a click on a selected row. */
@@ -308,9 +336,19 @@ export interface AdvancedPreferences {
   checkUpdates: boolean;
   /** How often that automatic check runs: every start, once a day, once a week. */
   updateFrequency: UpdateFrequency;
-  /** A track played for a minute goes on today's history and its count goes up. */
+  /** A track played for `playbackTime` seconds goes on today's history and its count goes up. */
   recordHistory: boolean;
+  /**
+   * Browse › Playback time setting: how many seconds of a track playing on
+   * the deck before it is added to history and coloured as played (#540).
+   * rekordbox 7.2.19 keeps 1–60, 60 by default (`SettingIF::getCurrentPlayedTime`
+   * @0x1015d43f8, `setPlayedTime` @0x1015d448c) [OBS static].
+   */
+  playbackTime: number;
 }
+
+/** Browse › Playback time setting's range in seconds, and its default. */
+export const PLAYBACK_TIME = { min: 1, max: 60, default: 60 } as const;
 
 /**
  * Keyboard: rekordbox's preset the keys start from (`keyPresets.ts`), and
@@ -330,7 +368,7 @@ export interface Preferences {
   advanced: AdvancedPreferences;
   keyboard: KeyboardPreferences;
   usbExport: {
-    deleteUnlistedMusic: boolean; maximumCompatibility: boolean; conversionFormat: "wav" | "aiff" | "mp3";
+    xdjR1Support: boolean; deleteUnlistedMusic: boolean; maximumCompatibility: boolean; conversionFormat: "wav" | "aiff" | "mp3";
     /** After SYNC, compare every file on the stick with its source, not only what the sync changed. */
     verifyAllFiles: boolean;
     /**
@@ -360,6 +398,7 @@ export const DEFAULT_PREFERENCES: Preferences = {
     browseFontSize: BROWSE_SCALE_DEFAULT,
     browseBold: false,
     browseLineSpace: BROWSE_SCALE_DEFAULT,
+    browseIconSize: 16,
     keyDisplay: "classic",
     keySort: "alphabetical",
     plannerKeyDisplay: "alphanumeric",
@@ -379,6 +418,7 @@ export const DEFAULT_PREFERENCES: Preferences = {
     waveformClick: true,
   },
   audio: {
+    outputDevice: null,
     // The capture shows 96000 Hz and 512 samples [OBS]; the rate is what
     // that machine's device ran at, and 48000 is what most do.
     sampleRate: 48_000,
@@ -395,6 +435,8 @@ export const DEFAULT_PREFERENCES: Preferences = {
     dropOptions: DEFAULT_DROP_OPTIONS,
     bpmRange: "70-180",
     writeKeyTag: false,
+    detectKey: true,
+    stageOrder: [],
   },
   djSystem: {
     waveformColor: "3band",
@@ -409,13 +451,14 @@ export const DEFAULT_PREFERENCES: Preferences = {
     autoJoinLink: false,
     linkKeySort: "musical",
   },
-  usbExport: { deleteUnlistedMusic: false, maximumCompatibility: false, conversionFormat: "wav", verifyAllFiles: false, importButtonCues: true, importButtonHistory: true, importButtonSettings: false, importButtonRatings: true },
+  usbExport: { xdjR1Support: false, deleteUnlistedMusic: false, maximumCompatibility: false, conversionFormat: "wav", verifyAllFiles: false, importButtonCues: true, importButtonHistory: true, importButtonSettings: false, importButtonRatings: true },
   advanced: {
     relocateFolders: [],
     relocateMusic: true,
     relocateVideo: true,
     relocateDesktop: true,
     relocateUserFolders: false,
+    myTagComments: false,
     protectLibrary: true,
     doubleClickToEdit: false,
     duplicateTracks: "ask",
@@ -427,6 +470,7 @@ export const DEFAULT_PREFERENCES: Preferences = {
     checkUpdates: true,
     updateFrequency: "start",
     recordHistory: true,
+    playbackTime: PLAYBACK_TIME.default,
   },
   keyboard: {
     preset: "export",
@@ -442,9 +486,10 @@ export function plannerKeyFormat(view: { keyDisplay: KeyDisplay; plannerKeyDispl
   return view.plannerKeyDisplay === "library" ? view.keyDisplay : view.plannerKeyDisplay;
 }
 
-/** `Ebm` as the library stores it, or `2A` when the window says Alphanumeric. */
+/** Show either notation regardless of how the library stored the key. */
 export function formatKey(key: string, display: KeyDisplay): string {
-  if (display !== "alphanumeric" || key === "") return key;
+  if (key === "") return key;
+  if (display === "classic") return fromCamelot(key) || key;
   // A key the wheel does not know — a blank, "Unknown", a typo — is shown as
   // it is rather than hidden.
   return toCamelot(key) || key;
@@ -552,7 +597,7 @@ export function sanitisePreferences(value: unknown): Preferences {
   const d = DEFAULT_PREFERENCES;
   return {
     rekordbox: { syncBrowseSettings: bool(rekordbox.syncBrowseSettings, true) },
-    usbExport: { deleteUnlistedMusic: bool(usb.deleteUnlistedMusic, false), maximumCompatibility: bool(usb.maximumCompatibility, false), conversionFormat: oneOf(usb.conversionFormat, ["wav", "aiff", "mp3"] as const, "wav"), verifyAllFiles: bool(usb.verifyAllFiles, false), importButtonCues: bool(usb.importButtonCues, true), importButtonHistory: bool(usb.importButtonHistory, true), importButtonSettings: bool(usb.importButtonSettings, false), importButtonRatings: bool(usb.importButtonRatings, true) },
+    usbExport: { xdjR1Support: bool(usb.xdjR1Support, false), deleteUnlistedMusic: bool(usb.deleteUnlistedMusic, false), maximumCompatibility: bool(usb.maximumCompatibility, false), conversionFormat: oneOf(usb.conversionFormat, ["wav", "aiff", "mp3"] as const, "wav"), verifyAllFiles: bool(usb.verifyAllFiles, false), importButtonCues: bool(usb.importButtonCues, true), importButtonHistory: bool(usb.importButtonHistory, true), importButtonSettings: bool(usb.importButtonSettings, false), importButtonRatings: bool(usb.importButtonRatings, true) },
     view: {
       locale: oneOf(view.locale, LOCALES, d.view.locale),
       showBpmChanges: bool(view.showBpmChanges, d.view.showBpmChanges),
@@ -562,6 +607,9 @@ export function sanitisePreferences(value: unknown): Preferences {
       browseFontSize: step(view.browseFontSize, d.view.browseFontSize),
       browseBold: bool(view.browseBold, d.view.browseBold),
       browseLineSpace: step(view.browseLineSpace, d.view.browseLineSpace),
+      browseIconSize: BROWSE_ICON_SIZES.find((size) => size === view.browseIconSize)
+        ?? LEGACY_BROWSE_ICON_SIZES[step(view.browseIconSize, -1)]
+        ?? d.view.browseIconSize,
       keyDisplay: oneOf(view.keyDisplay, KEY_DISPLAYS, d.view.keyDisplay),
       keySort: oneOf(
         view.keySort,
@@ -585,6 +633,7 @@ export function sanitisePreferences(value: unknown): Preferences {
       waveformClick: bool(view.waveformClick, d.view.waveformClick),
     },
     audio: {
+      outputDevice: typeof audio.outputDevice === "string" && audio.outputDevice !== "" ? audio.outputDevice : null,
       sampleRate: oneOfNumber(audio.sampleRate, SAMPLE_RATES, d.audio.sampleRate),
       bufferSize: oneOfNumber(audio.bufferSize, BUFFER_SIZES, d.audio.bufferSize),
       metronomeSound: oneOfNumber(audio.metronomeSound, METRONOME_SOUNDS, d.audio.metronomeSound),
@@ -599,6 +648,8 @@ export function sanitisePreferences(value: unknown): Preferences {
       dropOptions: sanitiseDropOptions(analysis.dropOptions),
       bpmRange: oneOf(analysis.bpmRange, BPM_RANGES, d.analysis.bpmRange),
       writeKeyTag: bool(analysis.writeKeyTag, d.analysis.writeKeyTag),
+      detectKey: bool(analysis.detectKey, d.analysis.detectKey),
+      stageOrder: [...new Set(strings(analysis.stageOrder))],
     },
     djSystem: {
       waveformColor: oneOf(dj.waveformColor, WAVEFORM_COLORS, d.djSystem.waveformColor),
@@ -626,10 +677,16 @@ export function sanitisePreferences(value: unknown): Preferences {
         strings(advanced.relocateFolders).length > 0 || d.advanced.relocateUserFolders,
       ),
       recordHistory: bool(advanced.recordHistory, d.advanced.recordHistory),
+      // Out of range is the default, as rekordbox reads a stored value.
+      playbackTime: typeof advanced.playbackTime === "number" && Number.isInteger(advanced.playbackTime) &&
+        advanced.playbackTime >= PLAYBACK_TIME.min && advanced.playbackTime <= PLAYBACK_TIME.max
+        ? advanced.playbackTime
+        : d.advanced.playbackTime,
       // A stored object predates this switch when the key is absent. Preserve
       // that user's writable library; only a truly empty store gets defaults.
       protectLibrary: bool(advanced.protectLibrary, hasStoredSection ? false : d.advanced.protectLibrary),
       doubleClickToEdit: bool(advanced.doubleClickToEdit, d.advanced.doubleClickToEdit),
+      myTagComments: bool(advanced.myTagComments, d.advanced.myTagComments),
       duplicateTracks: oneOf(advanced.duplicateTracks, DUPLICATE_TRACKS, d.advanced.duplicateTracks),
       deviceImportMissing: oneOf(advanced.deviceImportMissing, DEVICE_IMPORT_MISSING, d.advanced.deviceImportMissing),
       folderDropClash: oneOf(advanced.folderDropClash, FOLDER_DROP_CLASH, d.advanced.folderDropClash),
@@ -651,7 +708,10 @@ const KEY = PREFERENCES_KEY;
 
 /** Reads the stored preferences, falling back to the defaults on anything odd. */
 export function loadPreferences(): Preferences {
-  return storedPreferences() ?? DEFAULT_PREFERENCES;
+  const stored = storedPreferences();
+  if (stored) return stored;
+  const stageOrder = legacyAnalysisOrder();
+  return stageOrder.length ? { ...DEFAULT_PREFERENCES, analysis: { ...DEFAULT_PREFERENCES.analysis, stageOrder } } : DEFAULT_PREFERENCES;
 }
 
 /**
@@ -665,7 +725,13 @@ export function loadPreferences(): Preferences {
 export function storedPreferences(): Preferences | null {
   try {
     const raw = localStorage.getItem(KEY);
-    return raw === null ? null : sanitisePreferences(JSON.parse(raw));
+    if (raw === null) return null;
+    const parsed: unknown = JSON.parse(raw);
+    const preferences = sanitisePreferences(parsed);
+    if (!Array.isArray(part<AnalysisPreferences>(part<Preferences>(parsed).analysis).stageOrder)) {
+      preferences.analysis.stageOrder = legacyAnalysisOrder();
+    }
+    return preferences;
   } catch {
     // A private window, cleared storage, or a browser that refuses it: the
     // caller's own set is a working window, so there is nothing to report.

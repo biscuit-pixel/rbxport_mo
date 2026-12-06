@@ -93,9 +93,9 @@ pub struct Streamer {
 impl Streamer {
     /// Opens a file and prepares it to be played at `device_rate`.
     pub fn open(path: &Path, device_rate: u32) -> Result<Self> {
-        let file = std::fs::File::open(path)?;
+        let (source, aifc) = rbl_audio::aifc::open(path)?;
         let stream = MediaSourceStream::new(
-            Box::new(file),
+            source,
             symphonia::core::io::MediaSourceStreamOptions::default(),
         );
 
@@ -111,7 +111,10 @@ impl Streamer {
                 &FormatOptions::default(),
                 &MetadataOptions::default(),
             )
-            .map_err(|e| DeckError::Decode(e.to_string()))?;
+            .map_err(|e| {
+                tracing::warn!(operation = "format-probe", "audio format probe failed");
+                DeckError::Decode(aifc.describe(e))
+            })?;
         let format = probed.format;
 
         let track = format
@@ -584,6 +587,32 @@ fn scale_frames(frames: u64, from: u32, to: u32) -> u64 {
 mod tests {
     use super::*;
 
+    #[test]
+    fn probe_failure_stage_does_not_log_paths_or_change_the_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = tempfile::NamedTempFile::new().unwrap();
+        let writer = log.reopen().unwrap();
+        let subscriber = tracing_subscriber::fmt().without_time().with_ansi(false)
+            .with_max_level(tracing::Level::WARN)
+            .with_writer(move || writer.try_clone().unwrap()).finish();
+        let invalid = dir.path().join("private-name-invalid.wav");
+        std::fs::write(&invalid, b"not an audio file").unwrap();
+        tracing::subscriber::with_default(subscriber, || {
+            let error = Streamer::open(&invalid, 44_100).err().unwrap();
+            assert!(matches!(&error, DeckError::Decode(_)));
+            assert!(error.to_string().starts_with("unsupported or unreadable audio: "));
+            let valid = dir.path().join("private-name-valid.wav");
+            write_wav(&valid, 44_100, 2, &[0.; 100]);
+            assert!(Streamer::open(&valid, 44_100).is_ok());
+        });
+        let logged = std::fs::read_to_string(log.path()).unwrap();
+        assert!(logged.contains("operation=\"format-probe\""), "{logged}");
+        assert_eq!(logged.lines().count(), 1, "valid audio emits no failure event");
+        assert!(!logged.contains("private-name"));
+        assert!(!logged.contains(&*dir.path().to_string_lossy()));
+        assert!(!logged.contains("unsupported"), "no arbitrary error text is logged");
+    }
+
     /// A 16-bit PCM WAV, so the tests need no fixture file.
     fn write_wav(path: &Path, sample_rate: u32, channels: u16, samples: &[f32]) {
         let bits = 16_u16;
@@ -618,6 +647,42 @@ mod tests {
             samples.push(-value);
         }
         write_wav(path, rate, 2, &samples);
+    }
+
+    #[test]
+    fn an_aifc_labelled_in24_plays() {
+        // #527: QuickTime and Core Audio label 24-bit big-endian PCM `in24`,
+        // which symphonia 0.5 refuses on its own.
+        let frames = 2_205_u32;
+        let mut comm = Vec::new();
+        comm.extend_from_slice(&2_u16.to_be_bytes());
+        comm.extend_from_slice(&frames.to_be_bytes());
+        comm.extend_from_slice(&24_u16.to_be_bytes());
+        comm.extend_from_slice(&[0x40, 0x0E, 0xAC, 0x44, 0, 0, 0, 0, 0, 0]);
+        comm.extend_from_slice(b"in24");
+        comm.extend_from_slice(&[0, 0]);
+        let data: Vec<u8> = (0..frames * 2).flat_map(|i| (i32::try_from(i).unwrap() << 8).to_be_bytes()[1..].to_vec()).collect();
+        let mut body = b"AIFC".to_vec();
+        body.extend_from_slice(b"COMM");
+        body.extend_from_slice(&u32::try_from(comm.len()).unwrap().to_be_bytes());
+        body.extend_from_slice(&comm);
+        body.extend_from_slice(b"SSND");
+        body.extend_from_slice(&u32::try_from(data.len() + 8).unwrap().to_be_bytes());
+        body.extend_from_slice(&[0; 8]);
+        body.extend_from_slice(&data);
+        let mut file = b"FORM".to_vec();
+        file.extend_from_slice(&u32::try_from(body.len()).unwrap().to_be_bytes());
+        file.extend_from_slice(&body);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("issue-527-in24.aif");
+        std::fs::write(&path, file).unwrap();
+
+        // Before #527 this was "unsupported feature: aifc: Compression type
+        // not implemented".
+        let mut streamer = Streamer::open(&path, 44_100).unwrap();
+        let played = drain(&mut streamer);
+        assert!(played.len().abs_diff(frames as usize * 2) <= 2, "{} samples", played.len());
+        assert!(played.iter().any(|s| *s != 0.0));
     }
 
     #[test]

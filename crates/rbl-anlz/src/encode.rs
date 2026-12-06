@@ -9,7 +9,8 @@
 //!   three of "whiteness" — how much of the column is treble.
 //! - `PWV4`: six bytes a column, the first the raw peak out of 127 and the
 //!   last three the red, green and blue, which track the low, mid and high
-//!   bands [OBS]. Bytes 1 and 2 are `[UNKNOWN]` and written as zero.
+//!   bands [OBS]. This fallback author leaves the two local summary fields
+//!   zero; [`with_device_preview`] supplies their device-export values.
 //! - `PWV5`: a big-endian `u16` a column, `rrrgggbbbhhhhh00`, red, green
 //!   and blue again the low, mid and high bands [OBS].
 //! - `PWV6`, `PWV7`: three bytes a column, low, mid and high out of 127.
@@ -207,14 +208,28 @@ pub fn device_tiny_preview_byte(byte: u8) -> u8 {
     (byte & 0x1f).clamp(PWV2_FLOOR, PWV2_MAX_BYTE)
 }
 
-/// A section with its `PWAV` or `PWV2` bytes brought to what rekordbox
-/// writes and players accept; every other section unchanged. Analysis
+/// A section with its `PWAV` or `PWV2` bytes brought into the device range,
+/// or its `PWV4` summary fields set for device export. Analysis
 /// written before issue #278 carried whiteness in `PWV2`, which makes a
 /// Nexus player (XDJ-1000MK2, XDJ-RX2) reject the track's whole preview, and
 /// zero-height columns, which it reads as unfinished; an export repairs both
-/// rather than asking for every track to be analysed again.
+/// rather than asking for every track to be analysed again. The two local
+/// `PWV4` summary bytes are replaced by 255 and 127 on the device copy;
+/// its height and RGB channels, and the original section, remain unchanged.
 #[must_use]
 pub fn with_device_preview(section: &Section) -> Section {
+    if section.tag == FourCc::new(b"PWV4") {
+        let declared_size = usize::try_from(section.header_u4(4)).ok().and_then(|count| count.checked_mul(6));
+        if section.header.len() != 12 || section.waveform_stride() != Some(6) || declared_size != Some(section.payload.len()) {
+            return section.clone();
+        }
+        let mut exported = section.clone();
+        for column in exported.payload.chunks_exact_mut(6) {
+            column[1] = 255;
+            column[2] = 127;
+        }
+        return exported;
+    }
     let repair: fn(u8) -> u8 = if section.tag == FourCc::new(b"PWAV") {
         device_preview_byte
     } else if section.tag == FourCc::new(b"PWV2") {
@@ -311,7 +326,9 @@ fn pwv5_colour(column: BandColumn) -> (u16, u16, u16) {
     let high = 3 * u32::from(column.high);
     let strongest = low.max(mid).max(high);
     if strongest == 0 {
-        return (0, 0, 0);
+        // Match the production analyser: height zero conveys silence;
+        // keeping its colour white avoids a black detail column.
+        return (7, 7, 7);
     }
     let share = |value: u32, full: u32| u16::try_from((2 * full * value + strongest) / (2 * strongest)).unwrap_or(0);
     (share(low, 7), share(mid, 5), share(high, 7))
@@ -440,49 +457,102 @@ pub fn author_with_overview(
     ppth: &str, beats: &[Beat], columns: &[BandColumn],
     overview: Option<&[[u8; 3]; OVERVIEW_COLUMNS]>, existing: Existing<'_>,
 ) -> AnalysisFiles {
-    let dat = {
-        let mut builder = AnlzBuilder::new();
-        header_of(&mut builder, existing.dat);
-        builder.path(ppth);
-        // `PVBR` sits between the path and the grid in every rekordbox `.DAT`
-        // (1,558 of 1,558 reference files [OBS]); rekordbox 6/7 reject a `.DAT`
-        // that lacks it. A real VBR seek table cannot be re-derived from the
-        // analysis here, so an existing one is carried through unchanged, and a
-        // file that has none gets the zero table rekordbox itself writes for a
-        // track with no VBR frames to index — see [`AnlzBuilder::vbr_table_zero`].
-        match existing.dat.and_then(|file| file.section(b"PVBR")) {
-            Some(pvbr) => { builder.copy_section(pvbr); }
-            None => { builder.vbr_table_zero(); }
-        }
-        builder.beat_grid(beats);
-        builder.waveform_preview(b"PWAV", &pwav(columns));
-        builder.waveform_preview(b"PWV2", &pwv2(columns));
-        cue_lists_of(&mut builder, existing.dat, false);
-        carry(&mut builder, existing.dat);
-        builder.finish()
+    let preview = overview.map_or_else(|| pwv6(columns), |bands| bands.iter().flatten().map(|v| (*v).min(127)).collect());
+    AnalysisFiles {
+        dat: dat_of(ppth, beats, columns, existing.dat),
+        ext: ext_of(ppth, &pwv3(columns), &pwv5(columns), &pwv4(columns), existing.ext),
+        two_ex: two_ex_of(ppth, &pwv7(columns), &preview, None, existing.two_ex),
+    }
+}
+
+/// Blue, RGB and 3-band waveforms, each section's payload as
+/// rekordbox writes it: what `rbl_analysis::wave_creator` computes.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RekordboxWaves {
+    /// Blue overview and tiny overview, already packed for the DAT file.
+    pub pwav: Vec<u8>,
+    pub pwv2: Vec<u8>,
+    /// The per-band gain `PWV6` and `PWV7` are drawn at, low, mid and high.
+    pub pwvc: [u16; 3],
+    pub pwv3: Vec<u8>,
+    pub pwv4: Vec<u8>,
+    pub pwv5: Vec<u8>,
+    pub pwv6: Vec<u8>,
+    pub pwv7: Vec<u8>,
+}
+
+/// Authors analysis with the computed blue, RGB and 3-band payloads,
+/// in the same layout as [`author`]. `PWVC` is written after `PWV6`, in
+/// place of any carried one: it is the gain these `PWV6` and `PWV7` were
+/// drawn at, and a stale one beside them draws them at another.
+#[must_use]
+pub fn author_with_rekordbox_waves(
+    ppth: &str, beats: &[Beat], waves: &RekordboxWaves, existing: Existing<'_>,
+) -> AnalysisFiles {
+    AnalysisFiles {
+        dat: dat_with_previews(ppth, beats, &waves.pwav, &waves.pwv2, existing.dat),
+        ext: ext_of(ppth, &waves.pwv3, &waves.pwv5, &waves.pwv4, existing.ext),
+        two_ex: two_ex_of(ppth, &waves.pwv7, &waves.pwv6, Some(waves.pwvc), existing.two_ex),
+    }
+}
+
+fn dat_of(ppth: &str, beats: &[Beat], columns: &[BandColumn], existing: Option<&Anlz>) -> Vec<u8> {
+    dat_with_previews(ppth, beats, &pwav(columns), &pwv2(columns), existing)
+}
+
+fn dat_with_previews(ppth: &str, beats: &[Beat], pwav: &[u8], pwv2: &[u8], existing: Option<&Anlz>) -> Vec<u8> {
+    let mut builder = AnlzBuilder::new();
+    header_of(&mut builder, existing);
+    builder.path(ppth);
+    // `PVBR` sits between the path and the grid in every rekordbox `.DAT`
+    // (1,558 of 1,558 reference files [OBS]); rekordbox 6/7 reject a `.DAT`
+    // that lacks it. A real VBR seek table cannot be re-derived from the
+    // analysis here, so an existing one is carried through unchanged, and a
+    // file that has none gets the zero table rekordbox itself writes for a
+    // track with no VBR frames to index — see [`AnlzBuilder::vbr_table_zero`].
+    match existing.and_then(|file| file.section(b"PVBR")) {
+        Some(pvbr) => { builder.copy_section(pvbr); }
+        None => { builder.vbr_table_zero(); }
+    }
+    builder.beat_grid(beats);
+    builder.waveform_preview(b"PWAV", pwav);
+    builder.waveform_preview(b"PWV2", pwv2);
+    cue_lists_of(&mut builder, existing, false);
+    carry(&mut builder, existing, &[]);
+    builder.finish()
+}
+
+fn ext_of(ppth: &str, pwv3: &[u8], pwv5: &[u8], pwv4: &[u8], existing: Option<&Anlz>) -> Vec<u8> {
+    let mut builder = AnlzBuilder::new();
+    header_of(&mut builder, existing);
+    builder.path(ppth);
+    builder.waveform_scroll(b"PWV3", 1, pwv3);
+    cue_lists_of(&mut builder, existing, true);
+    builder.waveform_scroll(b"PWV5", 2, pwv5);
+    builder.waveform_scroll(b"PWV4", 6, pwv4);
+    carry(&mut builder, existing, &[]);
+    builder.finish()
+}
+
+fn two_ex_of(ppth: &str, pwv7: &[u8], pwv6: &[u8], gain: Option<[u16; 3]>, existing: Option<&Anlz>) -> Vec<u8> {
+    let mut builder = AnlzBuilder::new();
+    header_of(&mut builder, existing);
+    builder.path(ppth);
+    builder.waveform_scroll(b"PWV7", 3, pwv7);
+    builder.waveform_scroll(b"PWV6", 3, pwv6);
+    let Some(gain) = gain else {
+        carry(&mut builder, existing, &[]);
+        return builder.finish();
     };
-    let ext = {
-        let mut builder = AnlzBuilder::new();
-        header_of(&mut builder, existing.ext);
-        builder.path(ppth);
-        builder.waveform_scroll(b"PWV3", 1, &pwv3(columns));
-        cue_lists_of(&mut builder, existing.ext, true);
-        builder.waveform_scroll(b"PWV5", 2, &pwv5(columns));
-        builder.waveform_scroll(b"PWV4", 6, &pwv4(columns));
-        carry(&mut builder, existing.ext);
-        builder.finish()
-    };
-    let two_ex = {
-        let mut builder = AnlzBuilder::new();
-        header_of(&mut builder, existing.two_ex);
-        builder.path(ppth);
-        let preview = overview.map_or_else(|| pwv6(columns), |bands| bands.iter().flatten().map(|v| (*v).min(127)).collect());
-        builder.waveform_scroll(b"PWV7", 3, &pwv7(columns));
-        builder.waveform_scroll(b"PWV6", 3, &preview);
-        carry(&mut builder, existing.two_ex);
-        builder.finish()
-    };
-    AnalysisFiles { dat, ext, two_ex }
+    builder.copy_section(&pwvc_section(gain));
+    carry(&mut builder, existing, &[b"PWVC"]);
+    builder.finish()
+}
+
+/// `PWVC`: the three gains as big-endian `u16`s behind a two-byte header of
+/// zeros [OBS: every `.2EX` rekordbox 7.2.19 wrote in a 7,800-track library].
+fn pwvc_section(gains: [u16; 3]) -> Section {
+    Section::new(b"PWVC", vec![0; 2], gains.iter().flat_map(|gain| gain.to_be_bytes()).collect())
 }
 
 /// An existing file's header bytes, kept as they were.
@@ -512,10 +582,11 @@ fn cue_lists_of(builder: &mut AnlzBuilder, existing: Option<&Anlz>, extended: bo
 }
 
 /// Copies an existing file's sections this analysis neither writes nor
-/// places, in their own order.
-fn carry(builder: &mut AnlzBuilder, existing: Option<&Anlz>) {
+/// places, in their own order; `also` names any more it wrote this time.
+fn carry(builder: &mut AnlzBuilder, existing: Option<&Anlz>, also: &[&[u8; 4]]) {
     if let Some(file) = existing {
-        for section in file.sections.iter().filter(|s| !is_authored(s) && !is_cue_list(s)) {
+        let written = |s: &Section| also.iter().any(|tag| s.tag == FourCc::new(tag));
+        for section in file.sections.iter().filter(|s| !is_authored(s) && !is_cue_list(s) && !written(s)) {
             builder.copy_section(section);
         }
     }
@@ -673,7 +744,6 @@ mod tests {
         assert_eq!(loud[0], 7);
         assert_eq!(loud[..3], quiet[..3]);
         assert!(quiet[3] < loud[3]);
-        assert_eq!(pwv5_word(BandColumn::default()), 0, "silence is black and flat");
     }
 
     #[test]
@@ -787,6 +857,43 @@ mod tests {
     }
 
     #[test]
+    fn device_rgb_overview_uses_export_fields_without_changing_its_waveform() {
+        let mut builder = AnlzBuilder::new();
+        builder.waveform_scroll(b"PWV4", 6, &[90, 180, 15, 60, 40, 20, 12, 250, 6, 9, 8, 7]);
+        let local = crate::parse(&builder.finish()).unwrap().sections.remove(0);
+        let exported = with_device_preview(&local);
+        assert_eq!(exported.payload, [90, 255, 127, 60, 40, 20, 12, 255, 127, 9, 8, 7]);
+        assert_eq!(exported.header, local.header);
+        assert_eq!(local.payload, [90, 180, 15, 60, 40, 20, 12, 250, 6, 9, 8, 7]);
+        assert_eq!(with_device_preview(&exported), exported);
+        let unknown_stride = Section::new(b"PWV4", vec![0; 12], vec![1, 2, 3, 4]);
+        assert_eq!(with_device_preview(&unknown_stride), unknown_stride);
+        let mut truncated = local.clone();
+        truncated.payload.pop();
+        assert_eq!(with_device_preview(&truncated), truncated);
+        let mut aligned_truncation = local.clone();
+        aligned_truncation.payload.truncate(6);
+        assert_eq!(with_device_preview(&aligned_truncation), aligned_truncation);
+        let mut extra_column = local.clone();
+        extra_column.payload.extend_from_slice(&[1, 2, 3, 4, 5, 6]);
+        assert_eq!(with_device_preview(&extra_column), extra_column);
+        let mut wrong_count = local.clone();
+        wrong_count.header[4..8].copy_from_slice(&3_u32.to_be_bytes());
+        assert_eq!(with_device_preview(&wrong_count), wrong_count);
+        let mut short_header = local.clone();
+        short_header.header.truncate(4);
+        assert_eq!(with_device_preview(&short_header), short_header);
+        let mut unknown_header = local.clone();
+        unknown_header.header.extend_from_slice(&[0; 4]);
+        assert_eq!(with_device_preview(&unknown_header), unknown_header);
+    }
+
+    #[test]
+    fn legacy_rgb_silence_is_white_with_zero_height() {
+        assert_eq!(pwv5_fields(pwv5_word(BandColumn::default())), [7, 7, 7, 0]);
+    }
+
+    #[test]
     fn a_real_vbr_table_is_preserved_across_re_analysis_and_never_doubled() {
         let beats = beat_grid_of([(1, 12_800, 0)]);
         let columns = ramp(600);
@@ -848,6 +955,43 @@ mod tests {
         assert!(!reread.has_extended_grid());
         assert_eq!(reread.header_extra, vec![9; 16]);
         assert_eq!(reread.sections.iter().filter(|s| s.tag == FourCc::new(b"PWV3")).count(), 1);
+    }
+
+    /// rekordbox's own waveforms go in as given, and `PWVC` after `PWV6`
+    /// once, in place of a carried one: a stale gain beside new waveforms
+    /// would draw them at another.
+    #[test]
+    fn rekordbox_waves_are_written_as_given_with_their_own_gain() {
+        let beats = beat_grid_of([(1, 12_800, 0), (2, 12_800, 469)]);
+        let columns = ramp(600);
+        let waves = RekordboxWaves {
+            pwav: vec![0x52; 400],
+            pwv2: vec![9; 100],
+            pwvc: [123, 456, 289],
+            pwv3: vec![7; 600],
+            pwv4: vec![8; 1_200 * 6],
+            pwv5: vec![9; 600 * 2],
+            pwv6: vec![10; 1_200 * 3],
+            pwv7: vec![11; 600 * 3],
+        };
+        let mut previous = crate::parse(&author("?/track.mp3", &beats, &columns, Existing::default()).two_ex).unwrap();
+        previous.sections.push(Section::new(b"PWVC", vec![0; 2], vec![0, 80, 0, 80, 0, 80]));
+        previous.sections.push(Section::new(b"PVDI", vec![0; 8], vec![1]));
+        let files = author_with_rekordbox_waves(
+            "?/track.mp3", &beats, &waves, Existing { two_ex: Some(&previous), ..Existing::default() },
+        );
+
+        assert_eq!(tags(&files.two_ex), ["PPTH", "PWV7", "PWV6", "PWVC", "PVDI"]);
+        let two = crate::parse(&files.two_ex).unwrap();
+        assert_eq!(two.section(b"PWVC").unwrap().payload, [0, 123, 1, 200, 1, 33]);
+        assert_eq!(two.waveform(b"PWV6").unwrap(), (3, &waves.pwv6[..]));
+        assert_eq!(two.waveform(b"PWV7").unwrap(), (3, &waves.pwv7[..]));
+        let ext = crate::parse(&files.ext).unwrap();
+        assert_eq!(ext.waveform(b"PWV3").unwrap(), (1, &waves.pwv3[..]));
+        assert_eq!(ext.waveform(b"PWV4").unwrap(), (6, &waves.pwv4[..]));
+        assert_eq!(ext.waveform(b"PWV5").unwrap(), (2, &waves.pwv5[..]));
+        assert_eq!(crate::parse(&files.dat).unwrap().waveform(b"PWAV").unwrap().1, waves.pwav);
+        assert_eq!(crate::parse(&files.dat).unwrap().waveform(b"PWV2").unwrap().1, waves.pwv2);
     }
 
     /// The tags of a file, in order.

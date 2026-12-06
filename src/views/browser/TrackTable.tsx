@@ -1,3 +1,5 @@
+import { useAnalysisLockSelection } from "@/store/useAnalysisLockSelection";
+import type { LoadedTrack } from "@/ipc/types";
 /**
  * The track browser.
  *
@@ -7,19 +9,22 @@
  * instead of rewriting every cell.
  */
 import { dragTracksToDesktop, getBackend, nativeTrackDragging } from "@/ipc/client";
+import { PlaylistPath } from "./PlaylistPath";
+import { reportPlaylistError } from "@/store/useTrackPlaylists";
 import { SearchField } from "@/components/SearchField";
 import { reportStartupPaint } from "@/lib/startup";
 import { useEventCallback } from "@/store/useEventCallback";
 import { TRACK_SEARCH_OPTIONS, type TrackSearchField } from "@/lib/search";
 
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { flushSync } from "react-dom";
 import { defaultRangeExtractor, useVirtualizer, type Range } from "@tanstack/react-virtual";
 import type { DeckId, ListTotals, RowDto, SortColumn, TrackField, ViewSpec } from "@/ipc/types";
+import { useLoadedRows } from "@/store/useLoadedRows";
 import { useTrackView, type PendingEdits, type Seed } from "@/store/useTrackView";
 import { PAGE_SIZE } from "@/lib/rowCache";
 import { SEEDED_ROWS } from "@/lib/session";
-import { formatBitrate, formatBpm, formatBytes, formatDuration, formatEpochDate, formatShortDate } from "@/lib/format";
+import { formatBitrate, formatBpm, formatBytes, formatDuration } from "@/lib/format";
 import {
   applyClick, clickSettles, cursorIn, cursorNeedsList, cursorOf, cursorTarget, emptySelection, extendSelection, inListOrder, pressModifier, pressSelects, selectAll,
   selectedTracks, type CursorMove, type ExtendMove, type SelectionState,
@@ -31,18 +36,21 @@ import {
 import { hasLooseId } from "@/lib/explorer";
 import { previewFromClick, WaveformPreview } from "./WaveformPreview";
 import styles from "./TrackTable.module.css";
-import { FilterIcon, SortDownIcon, SortUpIcon } from "@/components/icons";
+import { ArtworkAllIcon, ArtworkPartIcon, FilterIcon, SortDownIcon, SortUpIcon } from "@/components/icons";
 import { Artwork } from "@/components/Artwork";
 import { RatingStar } from "@/components/RatingStar";
 import { RecordIcon } from "@/components/icons";
-import { EXTRA_COLUMNS, reorderTarget, type ColumnKey, type ColumnSpec } from "@/lib/columns";
-import { COLOR_NAMES } from "@/lib/trackFilter";
+import { EXTRA_COLUMNS, FIXED_WIDTH, reorderTarget, type ColumnKey, type ColumnSpec } from "@/lib/columns";
+import { colorDot, colorNameOf, STOCK_COLOR_NAMES, useColorNames } from "@/store/useColorNames";
+import { COLOR_CHOICES } from "@/views/info/fields";
+import { useTranslation } from "@/i18n";
 import { browseListVars, browseScale, formatKey } from "@/lib/preferences";
 import { trafficLightLit, type TrafficLightReach } from "@/lib/camelot";
 import { TickIcon } from "@/components/icons";
-import type { TrafficLightSource } from "@/lib/session";
+import type { ArtworkMode, TrafficLightSource } from "@/lib/session";
 import type { ListPosition } from "@/lib/continuousPlay";
 import { usePreferences, useTooltip } from "@/store/usePreferences";
+import { usePlayedTracks } from "@/store/usePlayedTracks";
 import type { KeyDisplay } from "@/ipc/types";
 import { ColumnMenu } from "./ColumnMenu";
 import { createDragAutoscroll } from "@/lib/dragAutoscroll";
@@ -83,9 +91,6 @@ const SKELETON_WIDTHS = ["42%", "66%", "54%"];
 const COL_HEADER_H = 24;
 /** No deck holds anything: the table outside the app's own decks. */
 const NO_DECKS: readonly (string | null)[] = [];
-/// --s-preview-band-h: the strip the row's waveform and its cue badges share.
-/// The canvas needs the number for its backing store; the cell's CSS places it.
-const PREVIEW_BAND_H = 15;
 
 export type Column = ColumnSpec;
 
@@ -108,9 +113,11 @@ function headingsOf(head: HTMLElement): Element[] {
   return [...head.children].filter((cell) => cell.getAttribute("role") === "columnheader");
 }
 
-export function cellText(row: RowDto, key: Column["key"]): string {
+/** A cell's text. `colorNames` are the library's, 1 to 8 (`useColorNames`). */
+export function cellText(row: RowDto, key: Column["key"], colorNames: readonly string[] = STOCK_COLOR_NAMES): string {
   const extra = row.extra ?? {};
   const value = extra[key];
+  if (["dateAdded", "releaseDate", "dateCreated", "fileCreated"].includes(key)) return row.dateLabels?.[key] ?? "";
   switch (key) {
     case "trackNo": return String(row.trackNo);
     case "title": return row.title;
@@ -122,19 +129,15 @@ export function cellText(row: RowDto, key: Column["key"]): string {
     case "key": return row.key;
     case "bpm": return formatBpm(row.bpmX100);
     case "duration": return formatDuration(row.durationSec);
-    case "dateAdded": return formatShortDate(row.dateAdded);
-    case "releaseDate": return formatShortDate(row.releaseDate);
     case "rating": return "";
     case "fileName": return row.fileName ?? "";
     case "hotCue": return row.hotCues.map(([letter]) => letter).join(", ");
     case "size": return typeof value === "number" && value > 0 ? formatBytes(value) : "";
-    case "dateCreated": return typeof value === "string" ? formatShortDate(value) : "";
-    case "fileCreated": return typeof value === "number" ? formatEpochDate(value) : "";
     case "fileType": {
       const types: Record<number, string> = { 1: "MP3", 4: "M4A", 5: "FLAC", 6: "M4A", 11: "WAV", 12: "AIFF" };
       return typeof value === "number" ? types[value] ?? (value ? String(value) : "") : "";
     }
-    case "color": return typeof value === "number" && value > 0 ? COLOR_NAMES[value - 1] ?? "" : "";
+    case "color": return typeof value === "number" ? colorNameOf(colorNames, value) : "";
     case "publishTrackInfo": return value === true ? "On" : value === false ? "Off" : "";
     case "cloud": return value === true ? "Cloud" : "";
     case "sampleRate": return typeof value === "number" && value > 0 ? `${value / 1000} kHz` : "";
@@ -225,11 +228,12 @@ const Stars = memo(function Stars({
  * safe.
  */
 const EditableCell = memo(function EditableCell({
-  value, label, col, onCommit, onClick, tip, doubleClickLoads = false, onEditBlocked, choices, choiceLabel, display, lit, onOpen,
+  value, label, col, onCommit, onClick, tip, doubleClickLoads = false, onEditBlocked, choices, choiceLabel, literalChoices, display, lit, onOpen, className,
 }: {
   value: string;
   /** What the cell shows when it is not being edited; the value itself when absent. */
-  display?: string;
+  display?: ReactNode;
+  className?: string;
   label: string;
   /**
    * The values the field accepts. Present, the cell opens a list rather than
@@ -238,6 +242,7 @@ const EditableCell = memo(function EditableCell({
   choices?: readonly string[] | null;
   /** How a choice reads in the list, e.g. `Ebm` or `2A`. */
   choiceLabel?: (choice: string) => string;
+  literalChoices?: boolean;
   /** The Traffic Light lit this cell. */
   lit?: boolean;
   /** Called each time the editor opens. */
@@ -306,7 +311,7 @@ const EditableCell = memo(function EditableCell({
     };
     return (
       <div
-        className={styles.cell}
+        className={className ?? styles.cell}
         data-col={col}
         data-lit={lit || undefined}
         role="gridcell"
@@ -365,7 +370,7 @@ const EditableCell = memo(function EditableCell({
           }}
         >
           {options.includes("") ? null : <option value="" />}
-          {options.map((option) => <option key={option} value={option}>{choiceLabel ? choiceLabel(option) : option}</option>)}
+          {options.map((option) => <option key={option} value={option} data-i18n-ignore={literalChoices && option !== "0" || undefined}>{choiceLabel ? choiceLabel(option) : option}</option>)}
         </select>
       </div>
     );
@@ -416,15 +421,26 @@ const EditableCell = memo(function EditableCell({
 });
 
 const TrackRow = memo(function TrackRow({
-  row, top, selected, onSelect, onOpen, onDragStart, onDragEnd, index, columns, onRate,
-  onComment, onEditField, onEditBlocked, onMenu, keyDisplay, keyChoices, onOpenKeys, previewCues, clickToEdit, tooltips, trafficKey, trafficReach,
-  reorderable, isLocalDrag, dropEdge, onReorderOver, onReorderDrop, startupCache, analysing,
+  row, top, selected, played, loaded, onSelect, onOpen, onDragStart, onDragEnd, index, columns, onRate,
+  onComment, onEditField, onEditColor, onEditBlocked, onMenu, keyDisplay, keyChoices, onOpenKeys, previewCues, clickToEdit, tooltips, trafficKey, trafficReach,
+  reorderable, isLocalDrag, dropEdge, onReorderOver, onReorderDrop, startupCache, previewHeight, colorNames, analysing,
 }: {
   row: RowDto | undefined;
+  /** The library's colour names, 1 to 8 (`useColorNames`). */
+  colorNames: readonly string[];
   /** `running` while the track is being analysed, `waiting` while it is queued. */
   analysing?: "running" | "waiting" | undefined;
   top: number;
+  /**
+   * The strip the row's waveform and its cue badges share, from
+   * `previewBand`. The canvas needs the number for its backing store; the
+   * cell's CSS places it.
+   */
+  previewHeight: number;
   selected: boolean;
+  /** Played (#540): the row's text is drawn in rekordbox's played green. */
+  played: boolean;
+  loaded: boolean;
   index: number;
   columns: readonly ColumnSpec[];
   /** Preferences: `Ebm` or `2A`. */
@@ -452,6 +468,7 @@ const TrackRow = memo(function TrackRow({
   onComment: ((id: string, comment: string) => void) | undefined;
   /** Write a metadata field typed over in the row. */
   onEditField: ((id: string, field: TrackField, value: string) => void) | undefined;
+  onEditColor: ((id: string, color: string) => void) | undefined;
   onEditBlocked?: (() => void) | undefined;
   onMenu: (index: number, row: RowDto, at: { x: number; y: number }) => void;
   onDragEnd: () => void;
@@ -465,6 +482,7 @@ const TrackRow = memo(function TrackRow({
   onReorderDrop: (at: { index: number; below: boolean }) => void;
   startupCache: boolean;
 }) {
+  const t = useTranslation();
   // Stops watching a press that might become a native drag. The pointer is
   // followed on the window: a quick flick leaves a row before the row sees
   // the 5px of travel, and the drag then never started.
@@ -526,6 +544,7 @@ const TrackRow = memo(function TrackRow({
       className={styles.row}
       data-selected={selected || undefined}
       data-analysing={analysing}
+      data-played={played || undefined}
       data-even={index % 2 === 1 || undefined}
       style={{ transform: `translate3d(0, ${top}px, 0)` }}
       onMouseDown={(e) => {
@@ -622,6 +641,9 @@ const TrackRow = memo(function TrackRow({
                 // in either capture shows CUE beside it [OBS issue #201].
                 <span className={styles.missing} role="img" aria-label="File is Missing"
                   title={tooltips ? "File is Missing" : undefined} />
+              ) : loaded ? (
+                <span className={styles.loaded} data-loaded data-alone={!row.analysed || undefined}
+                  role="img" aria-label={t("Loaded")} />
               ) : (
                 <span className={styles.cue}>{row.hotCues.length > 0 ? "CUE" : ""}</span>
               )}
@@ -642,6 +664,24 @@ const TrackRow = memo(function TrackRow({
               {row.hasArtwork ? (
                 <Artwork trackId={row.id} className={styles.artworkImage} lazy />
               ) : null}
+            </div>
+          );
+        }
+        if (col.key === "summary") {
+          // rekordbox's `ListViewer::paintHybridColumn` @0x1003f1934: the
+          // title in the list's font on the first line; the artist, the BPM
+          // and the key a size smaller on the second, both in the row's text
+          // colour (`getTextColumnColor`), left-aligned and centred on their
+          // lines, with the row's spare height shared equally above, between
+          // and below them [OBS static, rekordbox 7.2.19].
+          return (
+            <div key={col.key} className={`${styles.cell} ${styles.summary}`} data-col={col.key} role="gridcell">
+              <span className={styles.summaryTitle}>{row.title}</span>
+              <span className={styles.summaryLine}>
+                <span className={styles.summaryText}>{row.artist}</span>
+                <span className={styles.summaryText}>{cellText(row, "bpm")}</span>
+                <span className={styles.summaryText}>{formatKey(row.key, keyDisplay)}</span>
+              </span>
             </div>
           );
         }
@@ -674,7 +714,7 @@ const TrackRow = memo(function TrackRow({
             return (
               <EditableCell
                 key={col.key}
-                value={cellText(row, col.key)}
+                value={cellText(row, col.key, colorNames)}
                 {...(isKey ? {
                   choices: keyChoices,
                   choiceLabel: (k: string) => formatKey(k, keyDisplay),
@@ -704,9 +744,10 @@ const TrackRow = memo(function TrackRow({
                 <WaveformPreview
                   trackId={row.id}
                   width={col.width - 6}
-                  height={PREVIEW_BAND_H}
+                  height={previewHeight}
                   hotCues={previewCues ? row.hotCues : NO_CUES}
                   memoryCues={previewCues ? row.memoryCues : undefined}
+                  memoryCueColours={previewCues ? row.memoryCueColours : undefined}
                   durationSec={row.durationSec}
                   startupCache={startupCache}
                 />
@@ -724,11 +765,34 @@ const TrackRow = memo(function TrackRow({
         if (col.key === "color") {
           // rekordbox's ListViewer::paintColourColumn: the colour's ball, then
           // its name; a track with no colour leaves the cell empty.
-          const name = cellText(row, col.key);
+          const name = cellText(row, col.key, colorNames);
+          const dot = colorDot(Number(row.extra?.color ?? 0));
+          if (onEditColor) {
+            return (
+              <EditableCell
+                key={col.key}
+                value={String(row.extra?.color ?? 0)}
+                className={`${styles.cell} ${styles.colorCell}`}
+                display={<>
+                  {dot ? <span className={styles.colorBall} data-color={dot} aria-hidden /> : null}
+                  <span data-i18n-ignore>{name}</span>
+                </>}
+                label={col.label}
+                col={col.key}
+                choices={COLOR_CHOICES}
+                literalChoices
+                choiceLabel={(color) => color === "0" ? t("No Color") : colorNameOf(colorNames, color)}
+                onCommit={(color) => onEditColor(row.id, color)}
+                onClick={clickToEdit && selected}
+                onEditBlocked={onEditBlocked}
+                tip={undefined}
+              />
+            );
+          }
           return (
             <div key={col.key} className={`${styles.cell} ${styles.colorCell}`} data-col={col.key} role="gridcell">
-              {name ? <span className={styles.colorBall} data-color={name} aria-hidden /> : null}
-              {name}
+              {dot ? <span className={styles.colorBall} data-color={dot} aria-hidden /> : null}
+              <span data-i18n-ignore>{name}</span>
             </div>
           );
         }
@@ -753,8 +817,9 @@ const TrackRow = memo(function TrackRow({
             className={col.align === "right" ? `${styles.cell} ${styles.right}` : styles.cell}
             data-col={col.key}
             role="gridcell"
+            data-i18n-ignore={row.dateLabels?.[col.key] !== undefined || undefined}
           >
-            {cellText(row, col.key)}
+            {cellText(row, col.key, colorNames)}
           </div>
         );
       })}
@@ -772,12 +837,18 @@ const TrackRow = memo(function TrackRow({
 export interface TrackDrag {
   /** Every track travelling: the selection, or the one row grabbed outside it. */
   ids: readonly string[];
+  /** Exact source-view order when some selected rows are outside the row cache. */
+  orderedIds?: Promise<readonly string[]> | undefined;
+  /** Where the row ids came from; device ids cannot be treated as collection ids. */
+  sourceKind: ViewSpec["source"]["kind"];
   /**
    * The one a deck takes: the topmost of them in the list, as rekordbox
    * loads the first of a dropped selection rather than the row the hand
    * was on [OBS].
    */
   row: RowDto;
+  /** Position of the row the deck loads, including for a selected group. */
+  position: ListPosition;
 }
 
 export interface TrackTableProps {
@@ -786,10 +857,15 @@ export interface TrackTableProps {
    * loaded on deck (command + L).
    */
   deckTrackIds?: readonly (string | null)[];
+  /** Confirmed loaded audio, shared with the independent sub-browser. */
+  loadedTracks?: readonly (LoadedTrack | null)[];
   /** Opens All Tracks, where Locate looks for a track the open list lacks. */
   onShowCollection?: () => void;
+  /** Open a containing collection playlist in this browser. */
+  onOpenPlaylist?: (playlist: string | null) => boolean;
   spec: ViewSpec;
-  onSortChange: (column: SortColumn) => void;
+  onSortChange: (column: SortColumn, summary?: boolean) => void;
+  summarySort?: boolean;
   /**
    * `picked`: the tracks were picked in this list since it was opened, so the
    * status bar says what is selected rather than the list's tally.
@@ -823,8 +899,8 @@ export interface TrackTableProps {
    * whatever is selected, and this is what it takes.
    */
   onSelectedRow?: (row: RowDto | null) => void;
-  /** What is being dragged, so a drop target knows what it would get. */
-  onDragTracks?: (drag: TrackDrag | null) => void;
+  /** Publish a drag, or retire only the exact payload named by a cleanup. */
+  onDragTracks?: (drag: TrackDrag | null, expected?: TrackDrag) => void;
   /** Accept tracks dragged from the other browser into this playlist. */
   dragging?: boolean;
   onDropTracks?: ((playlistId: string) => void) | undefined;
@@ -838,6 +914,8 @@ export interface TrackTableProps {
   /** Edit a track's rating or comment. Absent where writes are impossible. */
   onRate?: (id: string, stars: number) => void;
   onComment?: (id: string, comment: string) => void;
+  /** Set one track's Color from a Collection or Playlist cell. */
+  onEditColor?: (id: string, color: string) => void;
   /**
    * Write the playlist's new order, dragged by hand.
    *
@@ -876,7 +954,7 @@ export interface TrackTableProps {
    */
   pendingRows?: number;
   /** The rows behind the selection, for queueing analysis. */
-  onSelectedTracks?: (tracks: { id: string; title: string }[]) => void;
+  onSelectedTracks?: (tracks: { id: string; title: string }[], source?: ViewSpec["source"]) => void;
   /** Analyse whatever is selected. */
   onAnalyse?: () => void;
   /** The tracks the analysis queue holds, by state, for the row indicator. */
@@ -971,6 +1049,75 @@ export interface TrackTableProps {
   trafficLight?: TrafficLightSource;
   onTrafficLight?: (source: TrafficLightSource) => void;
   trafficKey?: string | null;
+  /**
+   * The artwork display pattern and its two buttons beside the MASTER menu.
+   * The main browser passes these; without them the list shows the upper part
+   * of the artwork and offers no buttons.
+   */
+  artworkMode?: ArtworkMode;
+  onArtworkMode?: (mode: ArtworkMode) => void;
+}
+
+/**
+ * The two artwork buttons, in rekordbox's order and wording: its manual's
+ * browser panel lists the upper-part button first, and these are the
+ * tooltips `SelectPartialArtworkButton` and `SelectFullArtworkButton` carry.
+ */
+const ARTWORK_MODES: readonly { mode: ArtworkMode; label: string; Icon: typeof ArtworkPartIcon }[] = [
+  { mode: "partial", label: "Show the upper part of the artwork.", Icon: ArtworkPartIcon },
+  { mode: "full", label: "Show the entire artwork.", Icon: ArtworkAllIcon },
+];
+
+/**
+ * The whole-artwork Artwork column's width for a row height. rekordbox's
+ * `ListViewer::updateRowHeight` @0x10040a268 sets header column 61 to twice
+ * the line height, the whole-artwork row's height, and JUCE's
+ * `TableHeaderComponent::setColumnWidth` holds it between the minimum and
+ * maximum the column was added with, 25 and 85 [OBS static, rekordbox
+ * 7.2.19: the width table at 0x1037b50ac]. Every row height this app draws
+ * falls inside, so the cell is always a square.
+ */
+export function fullArtworkWidth(rowHeight: number): number {
+  return Math.min(85, Math.max(25, rowHeight));
+}
+
+/**
+ * The columns as the list draws them. The caller passes the artwork mode's
+ * own layout (rekordbox keeps one per mode); showing the whole artwork, the
+ * Artwork column is as wide as a row is tall, so every cell is a square
+ * holding the whole sleeve, and its heading is blank, as rekordbox adds
+ * column 61 with no name [OBS static, rekordbox 7.2.19: the name table at
+ * 0x1053aab68 holds "" for it].
+ */
+export function columnsForArtworkMode(
+  columns: readonly ColumnSpec[],
+  mode: ArtworkMode,
+  rowHeight: number,
+): readonly ColumnSpec[] {
+  if (mode !== "full" || !columns.some((col) => col.key === "artwork")) return columns;
+  return columns.map((col) =>
+    col.key === "artwork" ? { ...col, label: "", width: fullArtworkWidth(rowHeight) } : col,
+  );
+}
+
+/**
+ * Where the Preview column's waveform sits in a row of this height.
+ * rekordbox's `PreviewComponent::resized` @0x101d2309c insets the waveform
+ * by a fifth of the cell's height above and below, and `paint` centres it
+ * there, so it is 15 high, 5 down, in a 25-point row and twice that in the
+ * whole artwork's [OBS static, rekordbox 7.2.19].
+ */
+export function previewBand(rowHeight: number): { top: number; height: number } {
+  const top = Math.trunc(rowHeight * 0.2);
+  return { top, height: rowHeight - 2 * top };
+}
+
+/**
+ * A row's height for the artwork mode: rekordbox's `getFullArtworkRowHeight`
+ * is twice `getPartialArtworkRowHeight`, the browse line height.
+ */
+export function rowHeightForArtworkMode(lineHeight: number, mode: ArtworkMode): number {
+  return mode === "full" ? lineHeight * 2 : lineHeight;
 }
 
 /** The MASTER menu's rows, in rekordbox's wording [OBS]. */
@@ -1003,25 +1150,48 @@ function rowKey(row: RowDto | undefined, slot: number | string | bigint, keyed: 
   return `${row.id}#${String(slot)}`;
 }
 
+const SUMMARY_SORT_CHOICES = [
+  { action: "title", label: "Track Title" },
+  { action: "artist", label: "Artist" },
+  { action: "bpm", label: "BPM" },
+  { action: "key", label: "Key" },
+] as const;
+
 export const TrackTable = memo(function TrackTable({
-  deckTrackIds = NO_DECKS, onShowCollection, spec, onSortChange, onSelectionChange, onTotalsChange, title, query, onQueryChange, searchRef, searchField = "all", onSearchFieldChange,
-  columns, onColumnMove, onColumnResize, onColumnToggle, onColumnAutoSize,
-  onColumnAutoSizeAll, onFocusedRow, onDragTracks, dragging = false, onDropTracks, onDropFiles, onDragError, onRate, onComment, onReorder, onRenumber, subBrowser = false, onEditField, onEditBlocked, seed, onFirstRows,
+  loadedTracks = [], deckTrackIds = NO_DECKS, onShowCollection, onOpenPlaylist, spec, onSortChange, summarySort = false, onSelectionChange, onTotalsChange, title, query, onQueryChange, searchRef, searchField = "all", onSearchFieldChange,
+  columns: layoutColumns, onColumnMove, onColumnResize, onColumnToggle, onColumnAutoSize,
+  onColumnAutoSizeAll, onFocusedRow, onDragTracks, dragging = false, onDropTracks, onDropFiles, onDragError, onRate, onComment, onReorder, onRenumber, subBrowser = false, onEditField, onEditColor, onEditBlocked, seed, onFirstRows,
   libraryGeneration, pendingEdits, pendingRows = 0, onSelectedTracks, onAnalyse, analysing, analysisProgress, onAnalyseList, onDetectDrops, onResetCues, onResetAnalysis,
   onShowInformation, onShowInFinder, onRemoveFromPlaylist, onRemoveFromHistory, onResetPlayCount,
   onRemoveFromCollection, onAutoRelocate, onRelocate, onConvertMemoryCues, readOnly = false,
   onImportToCollection, onAnalysisLock, onAddToPlaylist, onAddToTagList, onRemoveFromTagList, onExportTrack, onReloadTag,
   playlists = [], devices = [], deviceMenu,
   players = 0, onLoadTrack, onSelectedRow, filterOpen = false, onToggleFilter, filterBar,
-  trafficLight, onTrafficLight, trafficKey = null,
+  trafficLight, onTrafficLight, trafficKey = null, artworkMode = "partial", onArtworkMode,
 }: TrackTableProps) {
-  const extraColumns = useMemo(() => EXTRA_COLUMNS.filter((key) => columns.some((column) => column.key === key)), [columns]);
-  const view = useTrackView(spec, libraryGeneration, pendingEdits, seed, extraColumns);
+  // Browse › FontSize and Line Space scale the measured tokens; the
+  // virtualizer has to be told the same height the CSS draws. The whole
+  // artwork doubles it.
   const preferences = usePreferences();
+  const translate = useTranslation();
+  const rowH = rowHeightForArtworkMode(
+    Math.round(ROW_H * browseScale(preferences.view.browseLineSpace)),
+    artworkMode,
+  );
+  const columns = useMemo(
+    () => columnsForArtworkMode(layoutColumns, artworkMode, rowH),
+    [layoutColumns, artworkMode, rowH],
+  );
+  const band = previewBand(rowH);
+  const extraColumns = useMemo(() => [...EXTRA_COLUMNS, "dateAdded", "releaseDate"].filter((key) => columns.some((column) => column.key === key)), [columns]);
+  const view = useTrackView(spec, libraryGeneration, pendingEdits, seed, extraColumns);
+  const played = usePlayedTracks();
   const { keyDisplay, previewCueMarkers, tooltips } = preferences.view;
   // The keys the Keyboard pane's preset and the person's own changes give.
   const keyOverrides = keyMap(preferences.keyboard);
   const tip = useTooltip();
+  const colorNames = useColorNames(columns.some(column => column.key === "color")
+    ? spec.source.kind === "device" ? spec.source : undefined : null);
   // The Key cell's list, fetched the first time one opens so the table does
   // not ask for it at startup.
   const [keyChoices, setKeyChoices] = useState<readonly string[] | null>(null);
@@ -1053,9 +1223,6 @@ export const TrackTable = memo(function TrackTable({
     };
   }, [trafficMenu]);
   const clickToEdit = !preferences.advanced.doubleClickToEdit;
-  // Browse › FontSize and Line Space scale the measured tokens; the
-  // virtualizer has to be told the same height the CSS draws.
-  const rowH = Math.round(ROW_H * browseScale(preferences.view.browseLineSpace));
 
   // Hand the top of the view up once it is real, for the next start's opening
   // screen. Only the first page, and only when it is filled.
@@ -1083,6 +1250,9 @@ export const TrackTable = memo(function TrackTable({
   const rowsRef = useRef<HTMLDivElement>(null);
   const [selection, setSelection] = useState<SelectionState>(emptySelection);
   const [dragKey, setDragKey] = useState<ColumnKey | null>(null);
+  const [summaryMenu, setSummaryMenu] = useState<{ x: number; y: number; source: string; mode: ArtworkMode } | null>(null);
+  const summarySource = JSON.stringify(spec.source);
+  useEffect(() => { setSummaryMenu(null); }, [summarySource, artworkMode]);
   const [menu, setMenu] = useState<{ x: number; y: number; target: ColumnKey } | null>(null);
   // Live during a header-edge drag. A ref, not state: this updates per
   // mousemove and re-rendering the table on each would be a frame's work.
@@ -1245,6 +1415,8 @@ export const TrackTable = memo(function TrackTable({
   }, [virtualizer, rowH]);
 
   const items = virtualizer.getVirtualItems();
+  const loaded = useLoadedRows(items.flatMap(item => { const row = view.rowAt(item.index); return row ? [row.id] : []; }),
+    columns.some(column => column.key === "attr") ? loadedTracks : [], `${libraryGeneration}:${view.token}`);
   // Row keys handed out this render; see `rowKey`. The drag source's frozen
   // key is taken first, so no other row can be handed it.
   const keyed = new Set<string>(dragSource !== null && dragSourceKey !== null ? [dragSourceKey] : []);
@@ -1316,10 +1488,10 @@ export const TrackTable = memo(function TrackTable({
   // only when it is not wholly on screen (rekordbox's `browseCenterAt`).
   // Resolves false when the list does not have it.
   const locateHere = useCallback(
-    async (id: string): Promise<boolean> => {
+    async (id: string, current: () => boolean = () => true): Promise<boolean> => {
       if (view.count === 0) return false;
       const index = (await view.idsInRange(0, view.count)).indexOf(id);
-      if (index < 0) return false;
+      if (index < 0 || !current()) return false;
       const el = scrollRef.current;
       if (el && needsCentering(COL_HEADER_H + index * rowH, rowH, el.scrollTop, el.clientHeight, COL_HEADER_H)) {
         virtualizer.scrollToIndex(index, { align: "center" });
@@ -1329,6 +1501,44 @@ export const TrackTable = memo(function TrackTable({
     },
     [view, virtualizer, rowH],
   );
+  // A new artwork mode, then rekordbox's `movePositionToSelectedRow`: with a
+  // selection, the first selected row goes to the top of the list and the
+  // list back to its left edge, once the rows are their new height.
+  const topSelectedAfterResize = useRef<{ ids: ReadonlySet<string>; orderKey: string } | null>(null);
+  const { idsInRange } = view;
+  const chooseArtworkMode = useCallback(
+    (mode: ArtworkMode) => {
+      if (mode === artworkMode || !onArtworkMode) return;
+      topSelectedAfterResize.current = selection.ids.size > 0 ? { ids: selection.ids, orderKey: view.orderKey } : null;
+      onArtworkMode(mode);
+    },
+    [artworkMode, onArtworkMode, selection.ids, view],
+  );
+  useEffect(() => {
+    // A saved artwork layout can replace the view for extra columns while
+    // keeping its row order. Retry that handle without keeping an old lookup.
+    const pending = topSelectedAfterResize.current;
+    if (!pending) return;
+    if (pending.orderKey !== view.orderKey || pending.ids !== selection.ids) {
+      topSelectedAfterResize.current = null;
+      return;
+    }
+    if (view.swapping || view.count === 0) return;
+    let live = true;
+    void idsInRange(0, view.count).then((all) => {
+      if (!live || topSelectedAfterResize.current !== pending) return;
+      topSelectedAfterResize.current = null;
+      const first = all.findIndex((id) => pending.ids.has(id));
+      const el = scrollRef.current;
+      if (first < 0 || !el) return;
+      el.scrollTop = first * rowH;
+      el.scrollLeft = 0;
+    }).catch(() => {
+      // A view closed before its lookup finished needs no scroll restore.
+      if (live && topSelectedAfterResize.current === pending) topSelectedAfterResize.current = null;
+    });
+    return () => { live = false; };
+  }, [rowH, view.orderKey, view.token, view.swapping, view.count, idsInRange, selection.ids]);
   const showsCollection = spec.source.kind === "collection";
   const locateLoaded = useCallback(() => {
     const step = locateStep(locateCursor.current, deckTrackIds);
@@ -1349,6 +1559,25 @@ export const TrackTable = memo(function TrackTable({
     if (!answersLocate) return;
     return registerLocateLoaded(locateLoaded);
   }, [answersLocate, locateLoaded]);
+  const [playlistLocate, setPlaylistLocate] = useState<{ playlist: string | null; track: string; generation: number; selection: ReadonlySet<string> } | null>(null);
+  const latestSelection = useRef(selection.ids);
+  useLayoutEffect(() => { latestSelection.current = selection.ids; }, [selection.ids]);
+  const restorePlaylistTrack = useEventCallback((id: string, current: () => boolean) => locateHere(id, current));
+  useEffect(() => {
+    if (!playlistLocate) return;
+    if ((libraryGeneration ?? 0) !== playlistLocate.generation || latestSelection.current !== playlistLocate.selection) { setPlaylistLocate(null); return; }
+    if (playlistLocate.playlist === null ? spec.source.kind !== "collection"
+      : spec.source.kind !== "playlist" || spec.source.id !== playlistLocate.playlist) {
+      setPlaylistLocate(null);
+      return;
+    }
+    if (view.loading) return;
+    let live = true;
+    void restorePlaylistTrack(playlistLocate.track, () => live && latestSelection.current === playlistLocate.selection)
+      .catch(error => { if (live) reportPlaylistError(error); })
+      .finally(() => { if (live) setPlaylistLocate(null); });
+    return () => { live = false; };
+  }, [playlistLocate, libraryGeneration, spec.source, view.sourceKey, view.loading, view.token, restorePlaylistTrack]);
   // All Tracks has opened for a track the list before it lacked.
   useEffect(() => {
     if (view.loading) return;
@@ -1471,31 +1700,65 @@ export const TrackTable = memo(function TrackTable({
     };
   }, [platform, keyOverrides, answersLocate, listScope]);
 
+  const publishedDrag = useRef<TrackDrag | null>(null);
+  const publishDrag = useCallback((drag: TrackDrag) => {
+    publishedDrag.current = drag;
+    onDragTracks?.(drag);
+  }, [onDragTracks]);
+
   const startDragOut = useCallback(
-    (row: RowDto) => {
+    (row: RowDto, index: number) => {
       // Whatever is selected, plus the row grabbed if it was not part of it —
       // dragging an unselected row should move that row, not the selection
       // somewhere else on screen.
       if (!selection.ids.has(row.id)) {
-        onDragTracks?.({ ids: [row.id], row });
+        publishDrag({ ids: [row.id], row, sourceKind: spec.source.kind, position: { spec, index } });
         return;
       }
       // A playlist takes all of them; a deck takes the first in list order,
       // which is what rekordbox loads from a dropped selection — not the row
-      // under the hand. Found by walking the list from the top: the rows the
-      // selection was made from are in the cache, and the walk ends at the
-      // first hit. Once per drag, not per frame.
+      // under the hand. The cache walk also orders the copied rows when
+      // complete; otherwise the captured source view supplies their ranks.
+      // This happens once per drag, not per frame.
       let first = row;
-      for (let i = 0; i < view.count; i += 1) {
+      let firstIndex = index;
+      const repeatedRows = spec.source.kind === "playlist" || spec.source.kind === "history" || spec.source.kind === "device";
+      const cached: string[] = [];
+      const seen = new Set<string>();
+      let allFresh = true;
+      const sourceReady = !view.swapping && !view.loading;
+      for (let i = 0; sourceReady && i < view.count && (repeatedRows || seen.size < selection.ids.size); i += 1) {
         const at = view.rowAt(i);
-        if (at && selection.ids.has(at.id)) {
-          first = at;
-          break;
+        if (!view.fresh(i)) allFresh = false;
+        if (at && view.fresh(i) && selection.ids.has(at.id)) {
+          if (cached.length === 0) { first = at; firstIndex = i; }
+          cached.push(at.id);
+          seen.add(at.id);
         }
+        // A hole needs asynchronous ranks anyway. Once the earliest cached
+        // selection is known, no synchronous walk of the tail can help.
+        if (!allFresh && cached.length > 0) break;
       }
-      onDragTracks?.({ ids: [...selection.ids], row: first });
+      let orderedIds: Promise<readonly string[]> | undefined;
+      const complete = seen.size === selection.ids.size && (!repeatedRows || allFresh);
+      if (!sourceReady || !complete) {
+        const chosen = selection.ids;
+        // Capture this source handle now. A drop can finish before its ranks
+        // arrive; the queued add must wait rather than copy in click order.
+        orderedIds = (!sourceReady
+          ? Promise.reject(new Error(translate("The track list changed. Start the drag again.")))
+          : listedIds()).then(listed => {
+          const ranked = listed.filter(id => chosen.has(id));
+          if (new Set(ranked).size !== chosen.size) throw new Error(translate("The track list changed. Start the drag again."));
+          return ranked;
+        });
+        // The drag may be cancelled without a consumer awaiting the ranks.
+        void orderedIds.catch(() => {});
+      }
+      publishDrag({ ids: complete ? cached : [...selection.ids], orderedIds,
+        row: first, sourceKind: spec.source.kind, position: { spec, index: firstIndex } });
     },
-    [selection.ids, onDragTracks, view],
+    [selection.ids, publishDrag, spec, view, listedIds, translate],
   );
 
   // The ids travelling with the hand, and where they would land. Held here
@@ -1572,7 +1835,9 @@ export const TrackTable = memo(function TrackTable({
     setDropAt(null);
     setDragSource(null);
     setDragSourceKey(null);
-    onDragTracks?.(null);
+    const owner = publishedDrag.current;
+    publishedDrag.current = null;
+    if (owner) onDragTracks?.(null, owner);
   });
 
   // A drop anywhere in the window ends a drag begun here, without waiting for
@@ -1605,7 +1870,7 @@ export const TrackTable = memo(function TrackTable({
         item.index < index && item.index < view.count && view.rowAt(item.index)?.id === row.id);
       setDragSourceKey(copyAbove ? `${row.id}#${String(slot)}` : row.id);
       carrying.current = selection.ids.has(row.id) ? [...selection.ids] : [row.id];
-      startDragOut(row);
+      startDragOut(row, index);
       if (!nativeTrackDragging()) return false;
       nativeDrag.current = true;
       void dragTracksToDesktop(carrying.current)
@@ -1704,28 +1969,42 @@ export const TrackTable = memo(function TrackTable({
   // A list that is no longer shown has nothing to tally.
   useEffect(() => () => onTotalsChange?.(undefined), [onTotalsChange]);
 
-  const reportedRow = useRef<string | null>(null);
+  // rekordbox looks at the file of the one row selected again and redraws
+  // its [!] (`BrowseBasicView::changedSelectedRows` @0x100321688 calls
+  // `updateMissingStatus` only when one row is selected), so a file that
+  // went missing after the list was read shows once its row is picked
+  // (#682). A stick's rows are not collection tracks.
+  const onlySelected = selection.ids.size === 1 ? [...selection.ids][0] : undefined;
+  const { recheckMissing } = view;
   useEffect(() => {
-    if (!onSelectedRow) return;
-    // One row, or nothing: a deck holds one track, so a selection of four has
-    // no answer to which of them clicking a deck would load.
+    if (onlySelected === undefined || spec.source.kind === "device") return;
+    recheckMissing(onlySelected);
+  }, [onlySelected, recheckMissing, spec.source.kind]);
+
+  const reportedRow = useRef<RowDto | null>(null);
+  const reportedSource = useRef("");
+  const [pathSelection, setPathSelection] = useState<{ source: string; id: string } | null>(null);
+  useEffect(() => {
+    if (!onSelectedRow && !onOpenPlaylist) return;
+    // Keep the actual cached row, including its source and colour ID. A
+    // different database can return the same file ID with different data.
     const only = selection.ids.size === 1 ? [...selection.ids][0] : undefined;
-    if (only === reportedRow.current) return;
-    reportedRow.current = only ?? null;
-    if (only === undefined) {
-      onSelectedRow(null);
-      return;
-    }
-    for (let i = 0; i < view.count; i++) {
-      const row = view.rowAt(i);
-      if (row?.id === only) {
-        onSelectedRow(row);
-        return;
+    let selected: RowDto | null = null;
+    if (only !== undefined) {
+      for (let i = 0; i < view.count; i++) {
+        const row = view.rowAt(i);
+        if (row?.id === only) {
+          selected = row;
+          break;
+        }
       }
     }
-    // Selected but not fetched — off screen, which a click cannot reach.
-    onSelectedRow(null);
-  }, [selection.ids, view, view.token, onSelectedRow]);
+    if (selected === reportedRow.current && (selected === null || reportedSource.current === view.sourceKey)) return;
+    reportedRow.current = selected;
+    reportedSource.current = view.sourceKey;
+    if (onOpenPlaylist) setPathSelection(selected ? { source: view.sourceKey, id: selected.id } : null);
+    onSelectedRow?.(selected);
+  }, [selection.ids, view, view.token, onSelectedRow, onOpenPlaylist]);
 
   // The rows behind the selection, resolved from what is cached. A selection
   // spanning unfetched rows contributes only what is on hand, which is what
@@ -1765,7 +2044,20 @@ export const TrackTable = memo(function TrackTable({
     return true;
   };
   useCommands({
+    addToPlaylist: ({ target }) => {
+      const destinations = spec.source.kind === "device" ? deviceMenu?.playlists : playlists;
+      const run = spec.source.kind === "device" ? deviceMenu?.onAdd : onAddToPlaylist;
+      if (!target || !run || readOnly || deviceMenu?.busy || selection.ids.size === 0 || !destinations?.some(item => item.id === target)) return false;
+      run(target, [...selection.ids]);
+      return true;
+    },
+    exportTrack: ({ target }) => {
+      if (!target || !onExportTrack || spec.source.kind === "device" || hasLooseId(selection.ids) || selection.ids.size === 0 || !devices.some(item => item.id === target)) return false;
+      onExportTrack(target, [...selection.ids]);
+      return true;
+    },
     importToCollection: onSelection(onImportToCollection),
+    analyseSelection: onSelection(onAnalyse),
     analysisLockOn: onSelection(onAnalysisLock && ((ids) => onAnalysisLock(ids, true))),
     analysisLockOff: onSelection(onAnalysisLock && ((ids) => onAnalysisLock(ids, false))),
     reloadTag: onSelection(onReloadTag),
@@ -1781,18 +2073,20 @@ export const TrackTable = memo(function TrackTable({
       return true;
     },
     // The one selected row (rekordbox's menu bar wants exactly one).
-    showInFinder: () => {
+    showInFinder: ({ repeat }) => {
       if (!onShowInFinder || selection.ids.size !== 1) return false;
       const row = selectedRows()[0];
-      if (row === undefined) return false;
-      onShowInFinder(row);
+      if (row === undefined || row.missing === true) return false;
+      if (!repeat) onShowInFinder(row);
       return true;
     },
   }, listScope);
+  const anyAnalysisLocked = useAnalysisLockSelection(selection.ids, view.token,
+    spec.source.kind !== "device" && spec.source.kind !== "folder" && !view.swapping && !view.loading);
   // What the native Track menu needs to grey its items, kept current.
   useEffect(() => {
     if (spec.source.kind === "device") {
-      publishListMenuState(listScope, { source: "device", selected: selection.ids.size, rows: [], loose: false });
+      publishListMenuState(listScope, { source: "device", selected: selection.ids.size, rows: [], loose: false, playlists: deviceMenu?.playlists, busy: deviceMenu?.busy });
       return;
     }
     const rows = selectedRows().map((row) => ({ missing: row.missing === true }));
@@ -1800,9 +2094,9 @@ export const TrackTable = memo(function TrackTable({
       source: spec.source.kind,
       selected: selection.ids.size,
       rows,
-      loose: hasLooseId(selection.ids),
+      loose: hasLooseId(selection.ids), playlists, devices, anyAnalysisLocked,
     });
-  }, [listScope, spec.source.kind, selection.ids, view.token, selectedRows]);
+  }, [listScope, spec.source.kind, selection.ids, view.token, selectedRows, playlists, devices, deviceMenu, anyAnalysisLocked]);
   useEffect(() => () => publishListMenuState(listScope, null), [listScope]);
 
   // Whether the Delete key speaks to this list: rekordbox's list hears it
@@ -1847,8 +2141,8 @@ export const TrackTable = memo(function TrackTable({
       return true;
     },
   }, subBrowser ? "sub" : "main");
-  // Its key, once the Keyboard pane gives it one. rekordbox hands the
-  // command to the sub-browser's list while the sub-browser has the focus
+  // Renumber and reveal share the active browser routing. rekordbox hands
+  // list commands to the sub-browser's list while the sub-browser has the focus
   // and to the main list otherwise [OBS: `BrowseBasicView::performCommand`
   // @0x1003186f8, rekordbox 7.2.19 macOS]; the focus here is where the last
   // press landed, the sub-browser's tree included.
@@ -1861,9 +2155,11 @@ export const TrackTable = memo(function TrackTable({
     };
     const onKey = (event: KeyboardEvent) => {
       const target = event.target as HTMLElement | null;
-      if (dispatch(event, platform, target, keyOverrides) !== "renumberTrackOrder") return;
+      if (event.defaultPrevented || target?.closest?.('[role="dialog"], [role="menu"]')) return;
+      const action = dispatch(event, platform, target, keyOverrides);
+      if (action !== "renumberTrackOrder" && action !== "showInFinder") return;
       if (subBrowser !== subBrowserEngaged) return;
-      if (runCommand("renumberTrackOrder", { scope: subBrowser ? "sub" : "main", repeat: event.repeat })) {
+      if (runCommand(action, { scope: subBrowser ? "sub" : "main", repeat: event.repeat })) {
         event.preventDefault();
       }
     };
@@ -1952,10 +2248,10 @@ export const TrackTable = memo(function TrackTable({
       // Only when it has actually changed. This hands a new array upwards, and
       // the app holds it in state: sending an equal one re-renders the window,
       // which renders this table, which runs this effect again.
-      const stamp = tracks.map((t) => t.id).join(",");
+      const stamp = tracks.length ? JSON.stringify([view.token, tracks.map((t) => t.id)]) : "";
       if (stamp === reportedSelection.current) return;
       reportedSelection.current = stamp;
-      onSelectedTracks(tracks);
+      onSelectedTracks(tracks, spec.source);
     };
     // An answer still on its way for another selection or view is dropped.
     const known = listOrder.current;
@@ -1988,20 +2284,24 @@ export const TrackTable = memo(function TrackTable({
       // The order only decides which track's colour the information panel
       // shows; the selection already reported stands.
     });
-  }, [selection.ids, view, onSelectedTracks, listedIds]);
+  }, [selection.ids, view, onSelectedTracks, listedIds, spec.source]);
 
   // An arrow drawn to rekordbox's geometry rather than the text arrows that
   // stood in for it: those render in the body font and sit off the baseline.
+  const logicalSort = spec.sort === "keyCamelot" ? "key" : spec.sort;
+  const summaryChoice = SUMMARY_SORT_CHOICES.find(choice => choice.action === logicalSort);
+  const summaryOwnsVisibleSort = summarySort && summaryChoice !== undefined && columns.some(col => col.key === "summary");
+  const ownsSort = useCallback((col: Column) => summaryOwnsVisibleSort ? col.key === "summary" : col.sortable && col.key === logicalSort, [summaryOwnsVisibleSort, logicalSort]);
   const sortIndicator = useCallback(
     (col: Column) =>
-      col.sortable && col.key === spec.sort ? (
+      ownsSort(col) ? (
         spec.descending ? (
           <SortDownIcon className={styles.sortArrow} />
         ) : (
           <SortUpIcon className={styles.sortArrow} />
         )
       ) : null,
-    [spec.sort, spec.descending],
+    [ownsSort, spec.descending],
   );
 
   const dragged = dragKey === null ? undefined : columns.find((col) => col.key === dragKey);
@@ -2017,7 +2317,7 @@ export const TrackTable = memo(function TrackTable({
         <div
           key={col.key}
           className={col.align === "right" ? `${styles.headCell} ${styles.right}` : styles.headCell}
-          data-sorted={col.key === spec.sort || undefined}
+          data-sorted={ownsSort(col) || undefined}
           data-dragging={dragKey === col.key || undefined}
           onMouseDown={(e) => {
             // Reordering is a pointer drag with a threshold, not HTML5
@@ -2029,14 +2329,15 @@ export const TrackTable = memo(function TrackTable({
             reorder.current = { key: col.key, x: e.clientX, grab: e.clientX - box.left, moved: false };
           }}
           onClick={
-            col.sortable
-              ? () => {
+            col.sortable || col.key === "summary"
+              ? (event) => {
                   // A drag ends in a click too; that one must not also sort.
                   if (draggedRef.current) {
                     draggedRef.current = false;
                     return;
                   }
-                  onSortChange(col.key as SortColumn);
+                  if (col.key === "summary") setSummaryMenu({ x: event.clientX, y: event.clientY, source: summarySource, mode: artworkMode });
+                  else onSortChange(col.key as SortColumn);
                 }
               : undefined
           }
@@ -2046,13 +2347,18 @@ export const TrackTable = memo(function TrackTable({
           }}
           role="columnheader"
         >
-          {col.label}
+          {col.key === "summary" && summarySort && summaryChoice ? `${translate("Summary")} (${translate(summaryChoice.label)})` : col.label}
           {sortIndicator(col)}
           {/*
             The resize grip. Its own mousedown stops the header's click, so
             dragging an edge never also re-sorts the table.
           */}
-          <span
+          {/*
+            rekordbox adds neither Artwork column as resizable: the upper
+            part's is 80 wide at most and at least, and the whole artwork's
+            follows the row height.
+          */}
+          {FIXED_WIDTH.includes(col.key) ? null : <span
             className={styles.grip}
             onMouseDown={(e) => {
               e.stopPropagation();
@@ -2063,16 +2369,17 @@ export const TrackTable = memo(function TrackTable({
             role="separator"
             aria-orientation="vertical"
             aria-label={`Resize ${col.label}`}
-          />
+          />}
         </div>
       )),
-    [columns, spec.sort, onSortChange, sortIndicator, dragKey],
+    [columns, ownsSort, onSortChange, sortIndicator, dragKey, summarySort, summaryChoice, translate, summarySource, artworkMode],
   );
 
   return (
     <div
       ref={rootRef}
       data-browser-pane="list"
+      data-artwork={artworkMode === "full" && fullArtworkWidth(rowH) === rowH ? "full" : undefined}
       data-browser-side={listScope}
       className={styles.browser}
       style={{
@@ -2082,6 +2389,8 @@ export const TrackTable = memo(function TrackTable({
         // tokens are the measured sizes, and these are the slider's multiples
         // of them.
         ...browseListVars(preferences.view, ROW_H),
+        ["--s-row-height" as string]: `${rowH}px`,
+        ["--s-preview-band-top" as string]: `${band.top}px`,
       }}
       data-file-over={fileOver || undefined}
       // Below the last row takes a reorder on entering too, as a row does
@@ -2142,13 +2451,14 @@ export const TrackTable = memo(function TrackTable({
     >
       <div className={styles.browserHead}>
         <span className={styles.title} data-testid="browser-title">
-          {/*
-            The count belongs to the list, so it appears only once the list
-            has settled. While a view is opening, `view.count` is still the
-            previous view's, and pairing it with the new title showed a
-            playlist's name beside the whole collection's count.
-          */}
-          {view.loading ? title : `${title} (${view.count} Tracks)`}
+          {onOpenPlaylist ? <PlaylistPath
+            caption={view.loading ? title : `${spec.source.kind === "collection" || spec.source.kind === "tagList" ? translate(title) : title} (${view.count} ${translate("Tracks")})`}
+            track={selection.ids.size === 1 && pathSelection !== null && selection.ids.has(pathSelection.id) && !view.loading && pathSelection.source === view.sourceKey && spec.source.kind !== "device" && /^\d+$/.test(pathSelection.id) ? pathSelection.id : null}
+            owner={`${libraryGeneration}:${view.sourceKey}`}
+            onChoose={(playlist, track) => {
+              if (onOpenPlaylist(playlist)) setPlaylistLocate({ playlist, track, generation: libraryGeneration ?? 0, selection: selection.ids });
+            }}
+          /> : <>{view.loading ? title : `${title} (${view.count} Tracks)`}</>}
         </span>
         {analysisProgress ? (
           <span className={styles.analyseProgress} role="progressbar" aria-label="Analysis progress"
@@ -2233,6 +2543,25 @@ export const TrackTable = memo(function TrackTable({
             ) : null}
           </div>
         ) : null}
+        {onArtworkMode ? (
+          <div className={styles.artworkModes}>
+            {ARTWORK_MODES.map(({ mode, label, Icon }) => (
+              <button
+                key={mode}
+                type="button"
+                className={styles.filterToggle}
+                data-on={artworkMode === mode || undefined}
+                aria-pressed={artworkMode === mode}
+                aria-label={label}
+                title={tip(label)}
+                data-testid={`artwork-mode-${mode}`}
+                onClick={() => chooseArtworkMode(mode)}
+              >
+                <Icon className={styles.filterGlyph} />
+              </button>
+            ))}
+          </div>
+        ) : null}
         {onToggleFilter ? (
           <button
             type="button"
@@ -2254,7 +2583,9 @@ export const TrackTable = memo(function TrackTable({
 
       {filterOpen ? filterBar : null}
 
-      <div className={styles.scroll} ref={scrollRef} data-testid="track-scroll" role="grid" aria-rowcount={view.count}>
+      <div className={styles.scroll} ref={scrollRef} data-testid="track-scroll"
+        data-file-drop-playlist={onDropFiles ? (spec.source.kind === "collection" ? "all" : spec.source.kind === "playlist" ? spec.source.id : undefined) : undefined}
+        role="grid" aria-rowcount={view.count}>
         {/*
           Inside the scroller, not above it. As a sibling it stayed put while
           the rows moved sideways, so every column sheared away from its own
@@ -2297,6 +2628,7 @@ export const TrackTable = memo(function TrackTable({
               <TrackRow
                 key={item.index === dragSource && dragSourceKey !== null ? dragSourceKey : rowKey(row, item.key, keyed)}
                 row={row}
+                loaded={row !== undefined && loaded.has(row.id)}
                 index={item.index}
                 columns={columns}
                 onDragStart={startDraggingTracks}
@@ -2304,6 +2636,7 @@ export const TrackTable = memo(function TrackTable({
                 onRate={onRate}
                 onComment={onComment}
                 onEditField={onEditField}
+                onEditColor={spec.source.kind === "collection" || spec.source.kind === "playlist" ? onEditColor : undefined}
                 onEditBlocked={onEditBlocked}
                 keyDisplay={keyDisplay}
                 keyChoices={keyChoices}
@@ -2315,6 +2648,7 @@ export const TrackTable = memo(function TrackTable({
                 trafficReach={preferences.view.trafficLight}
                 top={item.start - COL_HEADER_H}
                 selected={row ? selection.ids.has(row.id) : false}
+                played={row ? played.has(row.id) : false}
                 onSelect={handleSelect}
                 onOpen={handleOpen}
                 onMenu={openTrackMenu}
@@ -2327,12 +2661,23 @@ export const TrackTable = memo(function TrackTable({
                 onReorderDrop={reorderDrop}
                 startupCache={seed !== undefined}
                 analysing={row ? analysing?.get(row.id) : undefined}
+                previewHeight={band.height}
+                colorNames={colorNames}
               />
             );
           })}
         </div>
       </div>
 
+      {summaryMenu && summaryMenu.source === summarySource && summaryMenu.mode === artworkMode ? (
+        <ContextMenu
+          x={summaryMenu.x} y={summaryMenu.y} label="Summary"
+          rows={SUMMARY_SORT_CHOICES.map(({ action, label }) => ({ action, label: translate(label) }))}
+          context={{ inPlaylist: false, hasFile: false, readOnly: false }}
+          onChoose={(column) => onSortChange(column, true)}
+          onClose={() => setSummaryMenu(null)}
+        />
+      ) : null}
       {trackMenu && deviceMenu && spec.source.kind === "device" ? (
         <ContextMenu
           x={trackMenu.x}
@@ -2342,7 +2687,7 @@ export const TrackTable = memo(function TrackTable({
           context={{ inPlaylist: deviceMenu.inPlaylist, hasFile: true, readOnly: readOnly || deviceMenu.busy }}
           onChoose={(action) => {
             const ids = [...selection.ids];
-            if (action.startsWith("deviceAddToPlaylist:")) deviceMenu.onAdd(action.slice("deviceAddToPlaylist:".length), ids);
+            if (action.startsWith("deviceAddToPlaylist:")) runCommand("addToPlaylist", { scope: listScope, target: action.slice("deviceAddToPlaylist:".length) });
             else if (action === "removeFromPlaylist") deviceMenu.onRemove(ids);
           }}
           onClose={() => setTrackMenu(null)}
@@ -2367,11 +2712,11 @@ export const TrackTable = memo(function TrackTable({
           onChoose={(action) => {
             const ids = [...selection.ids];
             if (action.startsWith("addToPlaylist:")) {
-              onAddToPlaylist?.(action.slice("addToPlaylist:".length), ids);
+              runCommand("addToPlaylist", { scope: listScope, target: action.slice("addToPlaylist:".length) });
               return;
             }
             if (action.startsWith("exportTrack:")) {
-              onExportTrack?.(action.slice("exportTrack:".length), ids);
+              runCommand("exportTrack", { scope: listScope, target: action.slice("exportTrack:".length) });
               return;
             }
             switch (action) {
@@ -2394,7 +2739,7 @@ export const TrackTable = memo(function TrackTable({
                 runCommand("reloadTag", { scope: listScope });
                 break;
               case "analyse":
-                onAnalyse?.();
+                runCommand("analyseSelection", { scope: listScope });
                 break;
               case "detectDrops":
                 onDetectDrops?.(ids);
@@ -2462,6 +2807,7 @@ export const TrackTable = memo(function TrackTable({
           onAutoSize={onColumnAutoSize}
           onAutoSizeAll={onColumnAutoSizeAll}
           renumber={onRenumber && spec.sort !== "trackNo" ? { disabled: query !== "", onRenumber: renumber } : undefined}
+          artworkMode={artworkMode}
           onClose={() => setMenu(null)}
         />
       ) : null}

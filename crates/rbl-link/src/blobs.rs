@@ -3,7 +3,7 @@
 //! (measured against a CDJ-3000 where captured fixtures are available).
 //! The VBR compatibility placeholder is retained behavior, not a vendor oracle.
 
-use rbl_anlz::cues::export_colour;
+use rbl_anlz::cues::export_cue_colour;
 use rbl_anlz::{Anlz, Beat, Section};
 use rbl_index::Cue;
 
@@ -101,6 +101,8 @@ pub struct ExtendedCue {
     pub comment: String,
     /// `djmdCue.ColorTableIndex`; 0 for none.
     pub colour: u8,
+    /// A memory cue's `djmdCue.Color`, 0 (Pink) to 7 (Purple), or `None`.
+    pub memory_colour: Option<u8>,
 }
 
 impl From<&Cue> for ExtendedCue {
@@ -116,6 +118,7 @@ impl From<&Cue> for ExtendedCue {
             },
             comment: String::new(),
             colour: cue.colour,
+            memory_colour: if hot_slot == 0 { cue.memory_colour } else { None },
         }
     }
 }
@@ -172,8 +175,9 @@ const LAST_COLOUR_CODE: u8 = 64;
 /// after its comment, from the same palette as the USB export. [OBS] The
 /// capture's hot cues carry `15 00 ff 00` here, code 21 and palette entry
 /// 21's RGB, and its memory cues zeros; its source colours were not kept.
-/// [ASSUME] A hot cue without a colour gets code 0 and its slot's default
-/// RGB, as on USB, and so does a code past the palette.
+/// [ASSUME] Uncoloured hot cues use the USB default RGB: their slot's colour
+/// for points, orange for valid loops. Default-colour LINK packets remain
+/// uncaptured. A code past the palette is treated as uncoloured.
 fn extended_cue_entry(cue: &ExtendedCue, previous: Option<u16>, next: Option<u16>) -> Vec<u8> {
     let comment: Vec<u8> = if cue.comment.is_empty() {
         Vec::new()
@@ -201,6 +205,12 @@ fn extended_cue_entry(cue: &ExtendedCue, previous: Option<u16>, next: Option<u16
     e[0x20..0x22].copy_from_slice(&link(previous));
     e[0x22..0x24].copy_from_slice(&link(next));
     e[0x34] = EXTENDED_CUE_UNKNOWN;
+    // A memory cue's colour row, one up from its `Color`, 0 for none; a hot
+    // cue's colour comes after the comment. [OBS static, rekordbox 7.2.19
+    // arm64] `PSvDBMain::GetUsbCueExtSharedContent` @0x1018c9c98 writes
+    // `Color + 1` here for a Color below 8 and 0 otherwise (#617), and
+    // `parse_extended_cue` reads a player's back from the same byte.
+    e[0x3a] = cue.memory_colour.map_or(0, |c| rbl_anlz::cues::memory_colour_row(i64::from(c)));
     e[0x48..0x4a].copy_from_slice(
         &u16::try_from(comment.len())
             .unwrap_or(u16::MAX)
@@ -219,7 +229,7 @@ fn extended_cue_entry(cue: &ExtendedCue, previous: Option<u16>, next: Option<u16
             cue.colour
         };
         e[at] = code;
-        e[at + 1..at + 4].copy_from_slice(&export_colour(code, u32::from(cue.hot_slot)));
+        e[at + 1..at + 4].copy_from_slice(&export_cue_colour(code, u32::from(cue.hot_slot), is_loop));
     }
     e
 }

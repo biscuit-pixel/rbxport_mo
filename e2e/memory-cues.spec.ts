@@ -24,7 +24,7 @@ const seconds = (time: string) => {
 /** Loads the fourth row — analysed, so it carries the mock's cues. */
 async function load(page: Page, query = "") {
   await page.goto(`/${query}`);
-  await expect(page.getByTestId("browser-title")).toContainText("Tracks)");
+  await expect(page.getByTestId("browser-title")).toContainText("Tracks)", { timeout: 15_000 });
   await page.locator('[role="gridcell"][data-col="title"]').nth(3).dblclick();
   await expect(player(page).getByRole("button", { name: "Play", exact: true })).toBeEnabled();
 }
@@ -255,6 +255,121 @@ test("memory loops and the Active Loop are listed with rekordbox's loop mark and
   const overview = page.getByTestId("player-overview");
   await expect(overview.locator('[data-cue=""]')).toHaveCount(3);
   await expect(overview.locator('[class*="loopBand"]')).toHaveCount(2);
+});
+
+test("the loop mark sets the track's one Active Loop and clears it (#577)", async ({ page }) => {
+  // rekordbox's MEMORY row loop button, tooltip "Set Active Loop": a click
+  // sets that loop as the Active Loop (red), and the old one goes orange;
+  // a click on the red one clears it. The row is not also called.
+  await enableTooltips(page);
+  await load(page, "?memoryLoops=1&writable=1");
+  const list = page.getByRole("complementary", { name: "Cue list" });
+  const toggles = list.getByRole("button", { name: "Set Active Loop", exact: true });
+  const marks = list.getByTestId("memory-cue-loop");
+  await expect(toggles).toHaveCount(2);
+  await expect(toggles.nth(0)).toHaveAttribute("title", "Set Active Loop");
+  await expect(toggles.nth(0)).toHaveAttribute("aria-pressed", "false");
+  await expect(toggles.nth(1)).toHaveAttribute("aria-pressed", "true");
+
+  await toggles.nth(0).click();
+  await expect(toggles.nth(0)).toHaveAttribute("aria-pressed", "true");
+  await expect(toggles.nth(1)).toHaveAttribute("aria-pressed", "false");
+  await expect(marks.nth(0)).toHaveCSS("color", "rgb(230, 55, 55)");
+  await expect(marks.nth(1)).toHaveCSS("color", "rgb(255, 130, 5)");
+
+  await toggles.nth(0).click();
+  await expect(toggles.nth(0)).toHaveAttribute("aria-pressed", "false");
+  await expect(list.locator("[data-active]")).toHaveCount(0);
+});
+
+test("the Active Loop toggle is disabled while the library is read-only (#577)", async ({ page }) => {
+  await load(page, "?memoryLoops=1");
+  const toggles = page.getByRole("complementary", { name: "Cue list" }).getByRole("button", { name: "Set Active Loop", exact: true });
+  await expect(toggles).toHaveCount(2);
+  await expect(toggles.nth(0)).toBeDisabled();
+});
+
+const deckLooping = (page: Page) => page.evaluate(() =>
+  (window as unknown as { __deckSeconds: () => { loopingA: boolean } }).__deckSeconds().loopingA);
+
+async function activeLoopPlayback(page: Page, choice: "On" | "Off") {
+  await player(page).getByRole("button", { name: "Player menu" }).click();
+  await page.getByRole("menu", { name: "Player menu" })
+    .getByRole("menuitem", { name: "Active Loop Playback" }).hover();
+  await page.getByRole("menu", { name: "Active Loop Playback" })
+    .getByRole("menuitemradio", { name: choice, exact: true }).click();
+}
+
+test("a saved Active Loop catches playback at IN, EXIT runs on, and RELOOP restores it (#743)", async ({ page }) => {
+  await load(page, "?memoryLoops=1&activeLoopNearStart=1");
+  const deck = player(page);
+  await activeLoopPlayback(page, "On");
+  await expect.poll(() => deckLooping(page)).toBe(false);
+  await deck.getByRole("button", { name: "Play", exact: true }).click();
+  await expect.poll(() => deckLooping(page), { timeout: 6_000 }).toBe(true);
+  await deck.getByRole("group", { name: "Loop mode" }).getByRole("button", { name: "MA" }).click();
+  await deck.getByRole("button", { name: "Exit loop" }).click();
+  await expect.poll(() => deckLooping(page)).toBe(false);
+  await page.waitForTimeout(400);
+  expect(await deckLooping(page)).toBe(false);
+  await deck.getByRole("button", { name: "Reloop" }).click();
+  await expect.poll(() => deckLooping(page)).toBe(true);
+  await expect.poll(() => page.evaluate(() =>
+    (window as unknown as { __deckSeconds: () => { a: number } }).__deckSeconds().a))
+    .toBeLessThan(4);
+});
+
+test("disabled playback and a cleared Kind-4 mark both run straight through (#743)", async ({ page }) => {
+  for (const change of ["disable", "clear"] as const) {
+    await load(page, "?memoryLoops=1&activeLoopNearStart=1&writable=1");
+    const deck = player(page);
+    if (change === "disable") {
+      await activeLoopPlayback(page, "On");
+      await deck.getByRole("button", { name: "Play", exact: true }).click();
+      await expect.poll(() => deckLooping(page), { timeout: 6_000 }).toBe(true);
+      await activeLoopPlayback(page, "Off");
+      await expect.poll(() => deckLooping(page)).toBe(false);
+    } else {
+      await activeLoopPlayback(page, "On");
+      const active = page.getByRole("complementary", { name: "Cue list" })
+        .locator('button[aria-label="Set Active Loop"][aria-pressed="true"]');
+      await active.click();
+      await expect(active).toHaveCount(0);
+    }
+    if (change === "clear") await deck.getByRole("button", { name: "Play", exact: true }).click();
+    await expect.poll(() => page.evaluate(() =>
+      (window as unknown as { __deckSeconds: () => { a: number } }).__deckSeconds().a), { timeout: 6_000 })
+      .toBeGreaterThan(4);
+    expect(await deckLooping(page)).toBe(false);
+  }
+});
+
+test("a memory cue's marker on the waveform takes its colour, and red without one (#533)", async ({ page }) => {
+  // rekordbox picks a memory cue's marker from its memoryCueImageDown sprite
+  // by djmdCue.Color, and the red row for none (WidgetLoudView::drawTextures).
+  await load(page, "?writable=1");
+  const head = page.getByTestId("player-overview").locator('[data-cue=""] i');
+  await expect(head).toHaveCount(1);
+  await expect(head).toHaveCSS("background-color", "rgb(234, 51, 35)");
+
+  const row = page.getByRole("complementary", { name: "Cue list" }).locator('[class*="cueRow"]').first();
+  await row.click({ button: "right" });
+  const menu = page.getByRole("menu", { name: "Memory cue color" });
+  await menu.getByRole("menuitem", { name: "Blue" }).click();
+  await expect(head).toHaveCSS("background-color", "rgb(32, 79, 239)");
+  // The row's preview draws it in the same colour
+  // (BrowseHelper::getCueImageForPreview).
+  const canvas = page.locator('[role="gridcell"][data-col="preview"]').nth(3).locator("canvas");
+  const previewPixel = () => canvas.evaluate((c: HTMLCanvasElement) => {
+    const pixel = c.getContext("2d")?.getImageData(Math.round(c.width * 0.02), 1, 1, 1).data;
+    return pixel ? Array.from(pixel).slice(0, 3) : [];
+  });
+  await expect.poll(previewPixel).toEqual([32, 79, 239]);
+
+  await row.click({ button: "right" });
+  await menu.getByRole("menuitem", { name: "No Color" }).click();
+  await expect(head).toHaveCSS("background-color", "rgb(234, 51, 35)");
+  await expect.poll(previewPixel).toEqual([234, 51, 35]);
 });
 
 test("MEMORY during an Auto Beat Loop saves the loop, which a reload keeps and a call plays", async ({ page }) => {

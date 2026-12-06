@@ -23,8 +23,8 @@
 //! - **`Lyricist`** is a plain text column on the track, not a reference.
 //! - **`Subtitle`** holds what the ID3 subtitle frame holds — "extended mix",
 //!   "Original Mix", "remastered" on the 479 rows that have one — which is
-//!   the field rekordbox labels Mix Name. Read as that; not written, because
-//!   no capture shows a non-empty Mix Name to confirm it.
+//!   the field rekordbox labels Mix Name. File imports and Reload Tag store
+//!   the embedded subtitle here.
 //! - **`HotCueAutoLoad`** is the text `"on"` on all 38,681 rows. What the
 //!   unticked box is spelled as has never been seen, so it is not written.
 //! - **`DeliveryControl`** is `"on"` on 220 rows, `""` on 825 and NULL on the
@@ -287,7 +287,9 @@ pub fn cue_comments(
 }
 
 /// The `Color` value of each live memory cue. Rekordbox stores 0..7 for the
-/// named palette and 255 for no colour. Kind 4, the memory loop set as the
+/// named palette and 255 or -1 for no colour (rekordbox 7.2.14 writes -1 on a
+/// memory cue it creates [OBS chris-win11 test library, issue #533]); both
+/// read as 255 here. Kind 4, the memory loop set as the
 /// Active Loop, is a memory cue too.
 pub fn memory_cue_colours(
     conn: &Connection,
@@ -517,6 +519,27 @@ fn my_tags_of(conn: &Connection, id: &str) -> Vec<String> {
         .unwrap_or_default()
 }
 
+/// The My Tags every one of `ids` carries: the ticks the My Tag panel
+/// shows for a selection. rekordbox keeps a tag ticked only when all the
+/// selected tracks have it (`AppSyncDBController::getMyTagOnTrack` and
+/// `getMyTagOnTrackFromCache` narrow the first track's tags with
+/// `Array::removeValuesNotIn` for each next one; 7.2.19 arm64 @0x100a62b08,
+/// static analysis). None for no tracks.
+#[must_use]
+pub fn shared_my_tags(conn: &Connection, ids: &[String]) -> Vec<String> {
+    let mut tracks = ids.iter();
+    let Some(first) = tracks.next() else { return Vec::new() };
+    let mut shared = my_tags_of(conn, first);
+    for id in tracks {
+        if shared.is_empty() {
+            break;
+        }
+        let these = my_tags_of(conn, id);
+        shared.retain(|tag| these.contains(tag));
+    }
+    shared
+}
+
 /// The browser's My Tag column uses names, not opaque tag ids.
 pub fn my_tag_names(conn: &Connection, id: &str) -> Vec<String> {
     let Ok(mut stmt) = conn.prepare(
@@ -629,9 +652,14 @@ fn text(r: &rusqlite::Row<'_>, index: usize) -> String {
 /// `DBVersion`), so reading them as `i64` fails on some rows and not others;
 /// whatever type the cell has is read and parsed, the way `rbl-index` does.
 fn number(r: &rusqlite::Row<'_>, index: usize) -> i64 {
-    match r.get::<_, Value>(index).unwrap_or(Value::Null) {
-        Value::Integer(n) => n,
-        Value::Real(f) => real_to_i64(f),
+    number_value(&r.get::<_, Value>(index).unwrap_or(Value::Null))
+}
+
+/// The same tolerant numeric interpretation for an already-read snapshot.
+pub(crate) fn number_value(value: &Value) -> i64 {
+    match value {
+        Value::Integer(n) => *n,
+        Value::Real(f) => real_to_i64(*f),
         Value::Text(s) => s.trim().parse::<f64>().map_or(0, real_to_i64),
         Value::Null | Value::Blob(_) => 0,
     }

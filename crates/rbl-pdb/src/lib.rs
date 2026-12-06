@@ -42,8 +42,10 @@ pub enum PageType {
     PlaylistEntries,
     Artwork,
     Columns,
-    HistoryPlaylists,
-    HistoryEntries,
+    /// Type 17: the browse categories a player shows. See [`rows::category_row`].
+    Categories,
+    /// Type 18: the sort options a player offers. See [`rows::sort_row`].
+    Sorts,
     /// Type 19: the device name, track count, date and Device Library
     /// background colour. See [`rows::PdbProperty`].
     Property,
@@ -64,8 +66,8 @@ impl PageType {
             8 => Self::PlaylistEntries,
             13 => Self::Artwork,
             16 => Self::Columns,
-            17 => Self::HistoryPlaylists,
-            18 => Self::HistoryEntries,
+            17 => Self::Categories,
+            18 => Self::Sorts,
             19 => Self::Property,
             other => Self::Other(other),
         }
@@ -84,8 +86,8 @@ impl PageType {
             Self::PlaylistEntries => "playlist_entries".into(),
             Self::Artwork => "artwork".into(),
             Self::Columns => "columns".into(),
-            Self::HistoryPlaylists => "history_playlists".into(),
-            Self::HistoryEntries => "history_entries".into(),
+            Self::Categories => "categories".into(),
+            Self::Sorts => "sorts".into(),
             Self::Property => "property".into(),
             Self::Other(v) => format!("unknown_{v}"),
         }
@@ -341,6 +343,7 @@ pub struct NamedRow {
 /// The subset of a track row the application uses.
 #[derive(Debug, Clone, Default)]
 pub struct TrackRow {
+    pub audio_file_type: u16,
     pub hot_cue_auto_load: bool,
     pub sample_depth: u16,
     pub disc_number: u16,
@@ -367,6 +370,9 @@ pub struct TrackRow {
     /// left them blank.
     pub master_content_id: u32,
     pub master_db_id: u32,
+    /// `CONTENTLINK` (0x04), the same value as `exportLibrary.db`'s
+    /// `content.contentLink` [OBS #640: `0xc0700` on a rekordbox 7 stick].
+    pub content_link: u32,
     pub track_number: u32,
     pub play_count: u16,
     pub title: String,
@@ -374,7 +380,9 @@ pub struct TrackRow {
     pub file_path: String,
     pub filename: String,
     pub analyze_path: String,
+    /// Slot 15, or slot 10 on a stick an older rbxport wrote.
     pub date_added: String,
+    pub date_created: String,
     pub release_date: String,
     pub comment: String,
 }
@@ -413,9 +421,39 @@ impl Pdb<'_> {
         self.table(PageType::Other(11)).map(|t| self.simple_named(t, 0, 4)).unwrap_or_default()
     }
     pub fn played_history_entries(&self) -> Vec<PlaylistEntry> {
-        self.table(PageType::Other(12)).map(|t| self.rows(t).into_iter().map(|r| PlaylistEntry {
+        let mut entries: Vec<_> = self.table(PageType::Other(12)).map(|t| self.rows(t).into_iter().map(|r| PlaylistEntry {
             track_id: self.u4_at(r,0), playlist_id: self.u4_at(r,4), entry_index: self.u4_at(r,8),
-        }).collect()).unwrap_or_default()
+        }).collect()).unwrap_or_default();
+        // SEQ is INT16 at 0x08; ONAIR at 0x0a is not part of the order.
+        // Earlier RBXport writers used the entire word. Only an oversized
+        // history with the complete unique raw sequence 1..N establishes
+        // that old representation. An identical stock byte pattern cannot
+        // be distinguished; partial/ambiguous sequences use the normal field.
+        let mut wide = BTreeMap::new();
+        if entries.len() > usize::from(u16::MAX) {
+            let mut counts = BTreeMap::<u32, usize>::new();
+            for entry in &entries { *counts.entry(entry.playlist_id).or_default() += 1; }
+            for (id, count) in counts {
+                if count > usize::from(u16::MAX) && u32::try_from(count).is_ok() {
+                    wide.insert(id, (vec![false; count], true));
+                }
+            }
+            for entry in &entries {
+                let Some((seen, valid)) = wide.get_mut(&entry.playlist_id) else { continue };
+                if !*valid { continue; }
+                let index = entry.entry_index.checked_sub(1).and_then(|n| usize::try_from(n).ok());
+                match index.and_then(|i| seen.get_mut(i)) {
+                    Some(slot) if !*slot => *slot = true,
+                    _ => *valid = false,
+                }
+            }
+        }
+        for entry in &mut entries {
+            if !wide.get(&entry.playlist_id).is_some_and(|(_, valid)| *valid) {
+                entry.entry_index &= u32::from(u16::MAX);
+            }
+        }
+        entries
     }
 
     /// Decodes a name table, dispatching on its layout.
@@ -472,7 +510,8 @@ impl Pdb<'_> {
     /// Fixed fields occupy 0x00..0x5e; the 21 string offsets follow at 0x5e.
     pub fn track_rows(&self, table: &TableRef) -> Vec<TrackRow> {
         // Slot numbers from the spec's `ofs_strings` index.
-        const DATE_ADDED: usize = 10;
+        const DATE_ADDED: usize = rows::slot::DATE_ADDED;
+        const DATE_CREATED: usize = rows::slot::DATE_CREATED;
         const RELEASE_DATE: usize = 11;
         const ANALYZE_PATH: usize = 14;
         const COMMENT: usize = 16;
@@ -485,6 +524,7 @@ impl Pdb<'_> {
             .map(|row| {
                 let text = |slot: usize| self.string_ref(row, 0x5e + slot * 2);
                 TrackRow {
+                    audio_file_type: self.u2_at(row, 0x5a),
                     hot_cue_auto_load: text(7) == "ON",
                     sample_depth: self.u2_at(row, 0x52),
                     disc_number: self.u2_at(row, 0x4c),
@@ -492,6 +532,7 @@ impl Pdb<'_> {
                     file_size: self.u4_at(row, 0x10),
                     master_content_id: self.u4_at(row, 0x14),
                     master_db_id: self.u4_at(row, 0x18),
+                    content_link: self.u4_at(row, 0x04),
                     artwork_id: self.u4_at(row, 0x1c),
                     key_id: self.u4_at(row, 0x20),
                     label_id: self.u4_at(row, 0x28),
@@ -507,7 +548,10 @@ impl Pdb<'_> {
                     duration_sec: self.u2_at(row, 0x54),
                     color_id: self.u1_at(row, 0x58),
                     rating: self.u1_at(row, 0x59),
-                    date_added: text(DATE_ADDED),
+                    // rbxport before #637 wrote the date added to slot 10 and
+                    // left slot 15 empty; rekordbox always fills slot 15.
+                    date_added: Some(text(DATE_ADDED)).filter(|d| !d.is_empty()).unwrap_or_else(|| text(DATE_CREATED)),
+                    date_created: text(DATE_CREATED),
                     release_date: text(RELEASE_DATE),
                     analyze_path: text(ANALYZE_PATH),
                     comment: text(COMMENT),

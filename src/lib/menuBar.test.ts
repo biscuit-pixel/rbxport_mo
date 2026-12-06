@@ -1,8 +1,9 @@
 import { afterEach, describe, expect, it } from "vitest";
 
 import type { BrowserFocus } from "./browserFocus";
+import { hasCommand, registerCommand } from "./commands";
 import {
-  menuBarEnabled, menuBarItem, menuBarState, onMenuBarState, publishListMenuState, publishTreeMenuState,
+  menuBarEnabled, menuBarTargets, menuBarItem, menuBarState, onMenuBarState, publishListMenuState, publishTreeMenuState,
   type ListMenuState, type TreeMenuState,
 } from "./menuBar";
 
@@ -19,7 +20,7 @@ function enabled(
   const out = menuBarEnabled({
     focus,
     lists: list === null ? {} : { main: state },
-    trees: { main: { kind: tree } },
+    trees: { main: { kind: tree, hasChildren: true } },
     has,
   });
   return Object.entries(out).filter(([, on]) => on).map(([id]) => id).sort();
@@ -50,7 +51,7 @@ describe("menuBarEnabled", () => {
     // too; for a file that is there they are live [OBS static: 0x4003 and
     // 0x400d test `isValidMediaPath`].
     expect(enabled(LIST, { selected: 1, rows: [{ missing: false }] }, "allTracks")).toEqual([
-      "analysis-lock", "analysis-lock-off", "analysis-lock-on", "analyze-track",
+      "analysis-lock", "analysis-lock-on", "analyze-track",
       "create-folder", "create-intelligent-playlist", "create-playlist",
       "reload-tag", "remove-from-collection", "show-in-finder",
     ]);
@@ -59,10 +60,9 @@ describe("menuBarEnabled", () => {
   it("offers only removal and relocation for a missing track", () => {
     // rekordbox-track-menu-playlist-one-track.png and alphatheta-docs'
     // rekordbox-auto-relocate-win-track-menu.png. rekordbox greys Analysis
-    // Lock Off unless a selected track is locked; the rows here do not carry
-    // the lock, so Off stays live, as the context menu's does.
+    // Lock Off unless a selected master track is known to be locked.
     expect(enabled(LIST, { selected: 1, rows: [{ missing: true }] }, "allTracks")).toEqual([
-      "analysis-lock", "analysis-lock-off", "auto-relocate",
+      "auto-relocate",
       "create-folder", "create-intelligent-playlist", "create-playlist",
       "relocate", "remove-from-collection",
     ]);
@@ -96,19 +96,45 @@ describe("menuBarEnabled", () => {
     expect(enabled(LIST, { selected: 3, rows: [{ missing: true }] }, "allTracks")).toContain("analyze-track");
   });
 
-  it("greys Analyze Track for the sub-browser, whose selection it does not analyse", () => {
+  it("offers Analyze Track in the focused sub-browser", () => {
     const out = menuBarEnabled({
       focus: { pane: "list", side: "sub" },
       lists: { sub: { source: "collection", selected: 1, rows: [{}], loose: false } },
       trees: {},
       has: () => true,
     });
-    expect(out["analyze-track"]).toBe(false);
+    expect(out["analyze-track"]).toBe(true);
     expect(out["remove-from-collection"]).toBe(true);
   });
 
-  it("greys a stick's tracks", () => {
-    expect(enabled(LIST, { source: "device", selected: 1, rows: [{}] }, "devicePlaylist")).toEqual([]);
+  it("finds scoped Analyze Track and global Sort Items in the real registry", () => {
+    const releaseAnalyze = registerCommand("analyseSelection", () => true, "main");
+    const releaseSort = registerCommand("sortItems", () => true);
+    const has = (action: Parameters<typeof hasCommand>[0], side?: Parameters<typeof hasCommand>[1]) =>
+      side === undefined ? hasCommand(action) : hasCommand(action, side);
+    try {
+      const input = {
+        focus: LIST,
+        lists: { main: { source: "collection" as const, selected: 1, rows: [{}], loose: false } },
+        trees: { main: { kind: "folder" as const, hasChildren: true } },
+        has,
+      };
+      expect(hasCommand("analyseSelection")).toBe(false);
+      expect(menuBarEnabled(input)["analyze-track"]).toBe(true);
+      expect(menuBarEnabled({
+        ...input,
+        focus: { pane: "list", side: "sub" },
+        lists: { ...input.lists, sub: input.lists.main },
+      })["analyze-track"]).toBe(false);
+      expect(menuBarEnabled({ ...input, focus: TREE })["sort-items"]).toBe(true);
+    } finally {
+      releaseSort();
+      releaseAnalyze();
+    }
+  });
+
+  it("greys collection Track actions over a stick while allowing its playlist import", () => {
+    expect(enabled(LIST, { source: "device", selected: 1, rows: [{}] }, "devicePlaylist")).toEqual(["import-playlist"]);
   });
 
   it("offers a playlist's items", () => {
@@ -122,20 +148,22 @@ describe("menuBarEnabled", () => {
   });
 
   it("offers a folder's items", () => {
-    // rekordbox-playlist-menu-folder.png: Create x3 and Delete Playlist live,
-    // Renumber greyed. rekordbox also offers Export a playlist to a file on a
+    // rekordbox-playlist-menu-folder.png: Create x3, Delete Playlist, and Sort
+    // Items live; Renumber greyed. rekordbox also offers file export on a
     // folder; what it writes is not known, so it is greyed here.
     expect(enabled(TREE, null, "folder")).toEqual([
       "create-folder", "create-intelligent-playlist", "create-playlist", "delete-playlist",
+      "sort-items",
     ]);
   });
 
-  it("offers only the Create items on the Playlists heading and the Collection", () => {
+  it("offers Sort Items on the Playlists heading", () => {
     // rekordbox-playlist-menu-playlists-root.png also has Delete Playlist and
     // Export live there; not known what they do, so greyed here.
-    // rekordbox-playlist-menu-collection-list-focused.png: Create x3 only.
+    // rekordbox-playlist-menu-collection-list-focused.png: Create x3; the
+    // Playlists heading's Sort Items command also has a selected root.
     const create = ["create-folder", "create-intelligent-playlist", "create-playlist"];
-    expect(enabled(TREE, null, "collection")).toEqual(create);
+    expect(enabled(TREE, null, "collection")).toEqual([...create, "sort-items"]);
     expect(enabled(LIST, { selected: 1, rows: [{}] }, "allTracks").filter((id) => id.startsWith("create"))).toEqual(create);
   });
 
@@ -146,6 +174,24 @@ describe("menuBarEnabled", () => {
 
   it("does not renumber an intelligent playlist", () => {
     expect(enabled(TREE, null, "smartPlaylist")).not.toContain("renumber-track-order");
+  });
+
+  it("greys Sort Items for an empty folder and without its unscoped command", () => {
+    const input = {
+      focus: TREE,
+      lists: {},
+      trees: { main: { kind: "folder" as const, hasChildren: false } },
+      has: () => true,
+    };
+    expect(menuBarEnabled(input)["sort-items"]).toBe(false);
+    input.trees.main.hasChildren = true;
+    expect(menuBarEnabled({ ...input, has: (action, side) => action !== "sortItems" || side !== undefined })["sort-items"])
+      .toBe(false);
+    expect(menuBarEnabled(input)["sort-items"]).toBe(true);
+    expect(menuBarEnabled({ ...input, focus: null })["sort-items"]).toBe(false);
+    expect(menuBarEnabled({ ...input, focus: { pane: "tree", side: "sub" }, trees: { sub: input.trees.main } })["sort-items"])
+      .toBe(false);
+    expect(menuBarItem("sort-items")).toMatchObject({ action: "sortItems", owner: "tree", writes: true, scope: "global" });
   });
 
   it("greys an item nothing on screen answers", () => {
@@ -163,7 +209,21 @@ describe("menuBarEnabled", () => {
 describe("menu bar state", () => {
   afterEach(() => {
     publishListMenuState("main", null);
+    publishListMenuState("sub", null);
     publishTreeMenuState("main", null);
+  });
+
+  it.each(["main", "sub"] as const)("updates Analysis Lock Off for a new lock result in the %s list", (side) => {
+    const focus = { pane: "list", side } as const;
+    const state: ListMenuState = { source: "playlist", selected: 1, rows: [{ missing: false }], loose: false };
+    const enabled = () => menuBarEnabled({ focus, ...menuBarState(), has: () => true })["analysis-lock-off"];
+
+    publishListMenuState(side, state);
+    expect(enabled()).toBe(false);
+    publishListMenuState(side, { ...state, anyAnalysisLocked: true });
+    expect(enabled()).toBe(true);
+    publishListMenuState(side, { ...state, anyAnalysisLocked: false });
+    expect(enabled()).toBe(false);
   });
 
   it("tells its listeners only when a report changes", () => {
@@ -172,12 +232,77 @@ describe("menu bar state", () => {
     const state: ListMenuState = { source: "playlist", selected: 1, rows: [{ missing: false }], loose: false };
     publishListMenuState("main", state);
     publishListMenuState("main", { ...state, rows: [{ missing: false }] });
-    publishTreeMenuState("main", { kind: "playlist" });
-    publishTreeMenuState("main", { kind: "playlist" });
+    publishTreeMenuState("main", { kind: "playlist", hasChildren: false });
+    publishTreeMenuState("main", { kind: "playlist", hasChildren: false });
     expect(calls).toBe(2);
+    publishTreeMenuState("main", { kind: "playlist", hasChildren: true });
+    expect(calls).toBe(3);
     expect(menuBarState().lists.main?.selected).toBe(1);
     publishListMenuState("main", null);
     expect(menuBarState().lists.main).toBeUndefined();
     off();
   });
+});
+
+
+describe("native destination menus", () => {
+  const collection = [{ id: "7", name: "Collection list" }];
+  const device = [{ id: "7", name: "Device list" }];
+  const sticks = [{ id: "C:\\USB : α", name: "USB" }];
+  it("binds colliding target IDs to their browser/source and retires old choices", () => {
+    const lists = { main: { source: "collection" as const, selected: 1, rows: [], loose: false, playlists: collection, devices: sticks },
+      sub: { source: "device" as const, selected: 1, rows: [], loose: false, playlists: device } };
+    const trees = { main: { kind: "playlist" as const, hasChildren: false, devices: sticks } };
+    const first = menuBarTargets({ focus: LIST, lists, trees });
+    const old = `add-to-playlist:${first["add-to-playlist"]?.[0]?.id}`;
+    const originalChoice = menuBarItem(old);
+    const second = menuBarTargets({ focus: { pane: "list", side: "sub" }, lists, trees });
+    expect(menuBarItem(old)).toBeNull();
+    expect(originalChoice).toMatchObject({ action: "addToPlaylist", target: "7", browserSide: "main" });
+    expect(menuBarItem(`add-to-playlist:${second["add-to-playlist"]?.[0]?.id}`)).toMatchObject({ target: "7", browserSide: "sub" });
+    expect(second["export-track"]).toEqual([]);
+  });
+  it("retains exact path values and ignores unknown or empty native tokens", () => {
+    const targets = menuBarTargets({ focus: LIST, lists: { main: { source: "collection", selected: 1, rows: [], loose: false, devices: sticks } }, trees: {} });
+    expect(menuBarItem(`export-track:${targets["export-track"]?.[0]?.id}`)).toMatchObject({ action: "exportTrack", target: "C:\\USB : α" });
+    expect(menuBarItem("export-track:C:\\USB : α")).toBeNull();
+    expect(menuBarItem("export-track:")).toBeNull();
+  });
+  it("keeps unchanged destinations across tree/text focus without rebuilding rows", () => {
+    const lists = { main: { source: "collection" as const, selected: 1, rows: [], loose: false, playlists: collection } };
+    const first = menuBarTargets({ focus: LIST, lists, trees: {} });
+    expect(menuBarTargets({ focus: TREE, lists, trees: {} })["add-to-playlist"]).toBe(first["add-to-playlist"]);
+    expect(menuBarTargets({ focus: null, lists, trees: {} })["add-to-playlist"]).toBe(first["add-to-playlist"]);
+  });
+  it("greys absent, missing, busy and unsupported destinations", () => {
+    expect(enabled(LIST, { selected: 1, rows: [{}], playlists: collection, devices: sticks }, "playlist")).toContain("export-track");
+    expect(enabled(LIST, { selected: 1, rows: [{ missing: true }], playlists: collection, devices: sticks }, "playlist")).not.toContain("export-track");
+    expect(enabled(LIST, { selected: 1, loose: true, playlists: collection, devices: sticks }, "playlist")).toContain("add-to-playlist");
+    expect(enabled(LIST, { selected: 1, loose: true, playlists: collection, devices: sticks }, "playlist")).not.toContain("export-track");
+    expect(enabled(LIST, { source: "device", selected: 1, playlists: device, busy: true }, "devicePlaylist")).not.toContain("add-to-playlist");
+    expect(enabled(TREE, null, "devicePlaylist")).toContain("import-playlist");
+    expect(enabled(TREE, null, "deviceFolder")).not.toContain("import-playlist");
+  });
+});
+
+
+it("retires same-number destinations when the same browser changes device library", () => {
+  const firstList = { source: "device" as const, selected: 1, rows: [], loose: false, playlists: [{ id: "7", name: "Library A" }] };
+  const first = menuBarTargets({ focus: LIST, lists: { main: firstList }, trees: {} });
+  const oldToken = first["add-to-playlist"]?.[0]?.id;
+  const secondList = { ...firstList, playlists: [{ id: "7", name: "Library B" }] };
+  const second = menuBarTargets({ focus: LIST, lists: { main: secondList }, trees: {} });
+  expect(second["add-to-playlist"]?.[0]?.id).not.toBe(oldToken);
+  expect(menuBarItem(`add-to-playlist:${oldToken}`)).toBeNull();
+  expect(menuBarItem(`add-to-playlist:${second["add-to-playlist"]?.[0]?.id}`)).toMatchObject({ target: "7", browserSide: "main" });
+});
+
+
+it("enables native Off only for a known selected master lock, including a missing locked file", () => {
+  for (const missing of [false, true]) {
+    expect(enabled(LIST, { selected: 1, rows: [{ missing }], anyAnalysisLocked: true }, "allTracks")).toContain("analysis-lock-off");
+    expect(enabled(LIST, { selected: 1, rows: [{ missing }], anyAnalysisLocked: false }, "allTracks")).not.toContain("analysis-lock-off");
+  }
+  expect(enabled(LIST, { source: "device", selected: 1, anyAnalysisLocked: true }, "allTracks")).not.toContain("analysis-lock-off");
+  expect(enabled(LIST, { source: "folder", selected: 1, rows: [{}] }, "allTracks")).toContain("analysis-lock-off");
 });

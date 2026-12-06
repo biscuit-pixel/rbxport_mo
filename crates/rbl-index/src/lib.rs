@@ -14,6 +14,7 @@
 
 pub mod cache;
 mod category;
+pub mod collate;
 pub mod device;
 pub mod file_time;
 mod filter;
@@ -29,11 +30,11 @@ pub mod xml_export;
 
 pub use category::bpm_bucket;
 pub use filter::{
-    whole_bpm, BpmFilter, Counted, FilterValues, TagCategory, TrackFilter, COLOR_NAMES,
+    whole_bpm, BpmFilter, Counted, FilterValues, TagCategory, TagFilter, TrackFilter,
 };
 pub use load::{
     content_version, load, load_with_cue_reader, reload_cues_of, reload_histories, reload_metadata,
-    reload_playlists, reload_tag_list, LoadStats,
+    read_color_names, reload_playlists, reload_tag_list, LoadStats,
 };
 pub use smart::SmartRule;
 pub use view::{ListTotals, RelatedCriterion, SearchField, SortColumn, TrackSource, View, ViewSpec};
@@ -188,6 +189,12 @@ pub struct Library {
     /// not change `master.db`, so the snapshot alone would keep opening the
     /// deleted one. Empty for a library without Cloud Library Sync.
     pub(crate) cloud_paths: Vec<(Row, rbl_db::StoredPath)>,
+
+    /// The eight track colours' names, `djmdColor.Commnt` by `ID - 1`. An
+    /// empty one is the stock name (`rbl_db::COLOR_NAMES`). Not in the
+    /// startup snapshot: eight rows are read fresh on every open
+    /// ([`read_color_names`]).
+    pub(crate) color_names: [String; 8],
 }
 
 // Copy-on-write snapshots keep readers on a consistent set of track columns.
@@ -252,6 +259,7 @@ impl Clone for Library {
             my_tag_bounds: self.my_tag_bounds.clone(),
             my_tag_keys: self.my_tag_keys.clone(),
             cloud_paths: self.cloud_paths.clone(),
+            color_names: self.color_names.clone(),
         }
     }
 }
@@ -285,6 +293,11 @@ pub struct Cue {
     /// paints is the complete `rbl_anlz::cue_colour_drawn` desktop palette;
     /// this field stores the raw number so export retains the device colour.
     pub colour: u8,
+    /// A memory cue's own colour, `djmdCue.Color` 0 to 7 (Pink, Red, Orange,
+    /// Yellow, Green, Aqua, Blue, Purple), or `None`: rekordbox 7.2.14 writes
+    /// -1 on a memory cue it creates and older rows carry 255 [OBS chris-win11
+    /// test library, issue #533], and a hot cue's colour is [`Cue::colour`].
+    pub memory_colour: Option<u8>,
 }
 
 /// Every cue, grouped by track and ordered by position within each.
@@ -570,6 +583,38 @@ impl Library {
         self.row_by_id().get(&id).copied()
     }
 
+    /// The playlist indices that contain a track, ordinary and intelligent.
+    ///
+    /// Folders are excluded: they hold playlists, not tracks. Intelligent
+    /// playlists are tested one row at a time, so a track that matches their
+    /// rule counts; the cost of a call is one pass over the playlists'
+    /// member lists and one evaluation of each rule's conditions, never
+    /// one whole-library evaluation per intelligent playlist.
+    pub fn playlists_containing(&self, row: Row) -> Vec<usize> {
+        let playlists = self.playlists();
+        let today = crate::smart::Date::today();
+        let mut out = Vec::new();
+        for index in 0..playlists.len() {
+            if playlists.is_folder(index) {
+                continue;
+            }
+            let contains = if playlists.is_smart(index) {
+                playlists
+                    .smart_rule(index)
+                    .is_some_and(|rule| rule.admits(self, row, &today))
+            } else {
+                playlists
+                    .members
+                    .get(index)
+                    .is_some_and(|members| members.contains(&row))
+            };
+            if contains {
+                out.push(index);
+            }
+        }
+        out
+    }
+
     /// A track's cues, ordered by position.
     ///
     /// A copy, because the table is behind a lock and a track's cues are a
@@ -640,6 +685,34 @@ impl Library {
 
     pub(crate) fn set_my_tags(&mut self, tags: Vec<TagCategory>) {
         self.my_tags = tags;
+    }
+
+    /// What the library calls track colour `id` (1 to 8): its own name, or
+    /// the stock one where it has none. Empty for 0 (No Color) and anything
+    /// outside the eight.
+    #[must_use]
+    pub fn color_name(&self, id: u32) -> &str {
+        let Some(at) = usize::try_from(id).ok().and_then(|id| id.checked_sub(1)) else {
+            return "";
+        };
+        match (self.color_names.get(at), rbl_db::COLOR_NAMES.get(at)) {
+            (Some(own), _) if !own.is_empty() => own,
+            (_, Some(stock)) => stock,
+            _ => "",
+        }
+    }
+
+    /// The eight colours' names, 1 to 8, as [`Library::color_name`] reads
+    /// each.
+    #[must_use]
+    pub fn color_names(&self) -> [&str; 8] {
+        std::array::from_fn(|at| self.color_name(u32::try_from(at + 1).unwrap_or(0)))
+    }
+
+    /// Replaces the colour names: a startup served from the snapshot reads
+    /// them from the database, as [`read_color_names`] does.
+    pub fn set_color_names(&mut self, names: [String; 8]) {
+        self.color_names = names;
     }
 
     /// The My Tag ids on row `row`, as [`smart::my_tag_key`] reads them.

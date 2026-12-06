@@ -7,7 +7,8 @@
   justify-content: center;
   background: var(--c-modal-scrim);
 }
-.window {
+.window,
+.dialog {
   width: 360px;
   max-width: calc(100vw - 32px);
   padding: 16px 20px 18px;
@@ -17,6 +18,14 @@
   color: var(--c-icon-on);
   font-size: var(--f-size-pref-label);
 }
+/* ConfirmHost's own prompt: a native dialog, so it joins the top layer and
+   paints above any other open app dialog (#839) rather than behind it. */
+.dialog {
+  position: fixed;
+  inset: 0;
+  margin: auto;
+}
+.dialog::backdrop { background: var(--c-modal-scrim); }
 .title { font-weight: 700; }
 .message { margin: 10px 0 18px; line-height: 1.4; }
 .buttons { display: flex; justify-content: flex-end; gap: var(--s-pref-button-gap); }
@@ -34,3 +43,5 @@
 .button:hover:not(:disabled) { border-color: var(--c-accent); }
 .primary { border-color: var(--c-accent); }
 .remember { display: flex; align-items: center; gap: 8px; margin: -6px 0 18px; }
+/* rekordbox's free space when the files do not fit (0xFFC00000). */
+.short { color: var(--c-device-copy-short); }
