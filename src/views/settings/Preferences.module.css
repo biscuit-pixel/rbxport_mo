@@ -788,3 +788,26 @@ button.keyBadge:hover { background: var(--c-button-hover, var(--c-raised)); }
   box-shadow: 0 4px 12px var(--c-modal-scrim);
 }
 .stageOrder svg, .stageDragPreview svg { color: var(--c-text-dim); pointer-events: none; }
+
+/* rbxport_mø About */
+.aboutBrand { display: flex; align-items: center; gap: 16px; }
+.aboutIcon { display: block; width: 72px; height: 72px; flex: none; }
+.aboutHeader .aboutName { font-family: var(--f-display); font-weight: 370; }
+.aboutCaption { margin: 0 0 10px; font-family: var(--f-mono); font-size: 11px; font-weight: 400; line-height: 16px; letter-spacing: .16em; text-transform: uppercase; color: var(--c-text-dim); }
+.aboutEdition { margin-top: 20px; padding-top: 20px; border-top: 1px solid var(--c-raised); }
+.aboutFeatures { margin: 0; padding: 0; list-style: none; display: grid; gap: 8px; max-width: 600px; }
+.aboutFeatures li { position: relative; padding-left: 18px; color: var(--c-text-dim); font-size: var(--f-size-sm); line-height: 1.5; }
+.aboutFeatures li::before { content: ""; position: absolute; left: 2px; top: .62em; width: 5px; height: 5px; border-radius: 50%; background: var(--c-accent); }
+.aboutFeatures strong { color: var(--c-text); font-weight: 600; }
+.aboutButtons { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 10px 0 12px; }
+.aboutButtons .supportButton { margin-top: 0; }
+.aboutInlineLink { padding: 0; border: 0; background: none; color: var(--c-text); text-decoration: underline; text-underline-offset: 3px; font: inherit; cursor: pointer; }
+.aboutInlineLink:hover { color: var(--c-accent); }
+.aboutMadeBy { display: inline-flex; align-items: center; gap: 12px; padding: 4px 0; border: 0; background: none; cursor: pointer; opacity: .85; transition: opacity .3s ease; }
+.aboutMadeBy:hover { opacity: 1; }
+.aboutMadeBy .aboutCaption { margin: 0; }
+.aboutMadeBy img { display: block; height: 28px; width: auto; }
+.aboutMadeBy:focus-visible, .aboutInlineLink:focus-visible { outline: 2px solid var(--c-accent); outline-offset: 3px; }
+.aboutIcon { width: 88px; height: 88px; }
+.aboutWordmark { display: block; height: 64px; width: auto; margin: -10px 0 -8px -12px; }
+.aboutHeader .aboutVersion { margin-top: 4px; }

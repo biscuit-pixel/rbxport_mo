@@ -1,136 +1,131 @@
 <p align="center">
-  <a href="https://rbxport.com">
-    <img src="docs/assets/brand/combined/rbxport-logo-color-white.png" alt="rbxport" width="360">
-  </a>
+  <img src="docs/mo/mo-icon.svg" alt="" width="128">
+</p>
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: light)" srcset="docs/mo/rbxport-mo-wordmark-light.svg">
+    <img src="docs/mo/rbxport-mo-wordmark.svg" alt="rbxport_mø" width="440">
+  </picture>
+</p>
+
+<p align="center">
+  <b>The møušn edition of <a href="https://github.com/chrisle/rbxport">rbxport</a>.</b><br>
+  rbxport's library, USB export and PRO DJ LINK, plus a set planner, drop cues and a darker coat of paint.
+</p>
+
+<p align="center">
+  <a href="https://github.com/biscuit-pixel/rbxport_mo/releases"><b>Download</b></a> ·
+  <a href="#whats-new-here">What's new</a> ·
+  <a href="#credits">Credits</a> ·
+  <a href="#licence-and-legal">Licence</a>
 </p>
 
 > [!NOTE]
-> **This is rbxport_mø, the møušn edition: an unofficial fork of
-> [rbxport](https://github.com/chrisle/rbxport) by Chris Le.** All credit for
-> rbxport goes to Chris Le and its contributors. This edition is not made,
-> endorsed or supported by them; report its problems here, not upstream.
->
-> **What this edition changes** (since rbxport 1.9.0, merged up to 1.11.0;
-> see the git history for every change and its date):
-> - SET PLANNER: a four-deck timeline to plan a set, play it back, render it to
->   WAV/MP3 and export it as a playlist with mix-point cues
-> - Drop detection with automatic hot and memory cues
-> - Import a ZIP of tracks as a playlist
-> - The møušn visual design
-> - Its own app identity, so it installs beside the official rbxport, and no
->   self-updating
->
-> Like rbxport, it is free software under the GNU GPL, version 2 or later
-> ([LICENSE](LICENSE), [LICENSING.md](LICENSING.md)), with no warranty. The
-> complete source of every release is in this repository.
-# rbxport
+> **rbxport_mø is an unofficial fork of [rbxport](https://github.com/chrisle/rbxport) by Chris Le (TRIODE).**
+> Nearly everything in here is his work. It is not made, endorsed or supported by him, so report
+> problems with this edition [here](https://github.com/biscuit-pixel/rbxport_mo/issues), not upstream.
+> If you like it, [support the original](https://www.paypal.com/donate/?hosted_button_id=H6GGU8PHP8CJE).
 
-rbxport is a music library management app inspired by rekordbox. It keeps its
-feature set deliberately small, aiming for a faster, simpler user experience.
+![The set planner: three decks of a mix laid out on a timeline, with crossfades](docs/mo/screenshots/planner.png)
 
-Its scope is limited to library management, USB exporting, and PRO DJ LINK.
+## What's new here
 
-## Project vision
+Everything rbxport does, plus:
 
-The core vision of rbxport is **fewer features**.
+- **Set planner.** Lay tracks out on up to four decks, overlap them, draw fades and EQ moves, and
+  hear the mix before you play it. Render it to WAV or MP3, or export it as a playlist with the
+  mix points written as cues.
+- **Mute and solo per deck**, right under the deck name. Ctrl-click solo to hear one deck alone.
+- **Playback that keeps up.** Decks are mixed in parallel and resampled once for your sound card,
+  so several tracks play without stutter, even on a 192 kHz interface.
+- **Drop cues.** Analysis can find the drops and mark them with hot cues and memory cues.
+- **ZIP import.** Import a ZIP of tracks as a playlist, in one step.
+- **The møušn look.** Dark chassis, dotted type, one red slash. Dark scrollbars included.
+- **Its own identity.** It installs beside the official rbxport and doesn't touch it. It doesn't
+  update itself; new versions land on [Releases](https://github.com/biscuit-pixel/rbxport_mo/releases).
 
-Because rbxport is open source, you are free to fork it and build a version of
-rekordbox customized by the community. The core project does not aim to be that.
-A project that keeps adding features eventually becomes what rekordbox already is: full-featured
-DJ software. rbxport stays small on purpose. Any contribution that adds a feature
-is weighed carefully against this vision, and a good feature can still be
-declined.
+Based on rbxport 1.11.0. The full list of changes, with dates, is the
+[git history](https://github.com/biscuit-pixel/rbxport_mo/commits/_mo).
 
-Two commitments define what "small" must not cost:
-
-- **Compatibility.** rbxport aims to be fully compatible with the current
-  version of rekordbox and all the hardware that rekordbox supports.
-- **Performance.** rbxport maintains its speed through a performance budget,
-  defined in `perf-budgets.json` and enforced by `pnpm budget` and CI. See
-  [Development conventions](docs/development/conventions.md).
-
-If you want to propose a feature, read
-[Feature proposals](CONTRIBUTING.md#feature-proposals) in the contributing guide
-first.
-
-## Tech stack
-
-| Layer | Technology |
+| | |
 | --- | --- |
-| Desktop app | Tauri 2. |
-| Frontend | React and TypeScript, with TanStack Virtual for track browsing. |
-| Backend | Rust, with independent `rbl-*` crates for library, audio, export, and LINK logic. |
-| Database | SQLCipher for rekordbox libraries and OneLibrary USB exports. |
-| Build tooling | Vite, pnpm, and Cargo. |
-| Testing | Vitest, Playwright, and Rust tests with temporary library fixtures. |
+| ![The library, as in rbxport](docs/mo/screenshots/library.png) | ![Drop cue settings in Analysis](docs/mo/screenshots/analysis.png) |
+| The library, as in rbxport. | Drop cues, in Preferences › Analysis. |
 
-See [Architecture](docs/development/architecture.md) for the repository layout
-and how the frontend, desktop shell, and Rust crates fit together.
+![About rbxport_mø](docs/mo/screenshots/about.png)
 
-## Start here
+<sub>Screenshots use the app's built-in demo library.</sub>
 
-For a first look at the interface, use the browser with a mock library:
+## Install
+
+Grab the latest from [Releases](https://github.com/biscuit-pixel/rbxport_mo/releases).
+
+**Windows.** Run `rbxport-mo_…_x64-setup.exe`. The installer isn't signed, so SmartScreen may say
+it protected your PC: click **More info → Run anyway**.
+
+**macOS.** Open the `.dmg` and drag **rbxport-mo** to Applications. It isn't notarised, so the
+first time, right-click the app → **Open → Open**. If macOS still says it's damaged:
+
+```sh
+xattr -dr com.apple.quarantine "/Applications/rbxport-mo.app"
+```
+
+**Before anything writes to your library:** close rekordbox and back the library up. rbxport_mø
+works on the same rekordbox library and USB sticks as rbxport, with the same care, but it's your
+music: keep a backup.
+
+## Build it yourself
+
+Same toolchain as rbxport (Rust, Node 22, pnpm); see its
+[getting started guide](docs/development/getting-started.md).
 
 ```sh
 pnpm install
-pnpm dev:web
+pnpm tauri dev      # run it
+pnpm tauri build    # make an installer
 ```
 
-This requires Node 24 and pnpm 10.17.1. It does not open an installed rekordbox
-library or require a Rust build. For desktop prerequisites and safe library
-setup, read [Getting started](docs/development/getting-started.md).
+Releases are built by GitHub Actions: **Actions → møušn release → Run workflow** builds the
+Windows and macOS installers into a draft release. The graphics are drawn from the fonts by
+[`scripts/brand/make_brand.py`](scripts/brand/make_brand.py).
 
-## Developer reading path
+## Credits
 
-Read these in order to understand the project and make your first change:
+- **[rbxport](https://github.com/chrisle/rbxport)** by **Chris Le / [TRIODE](https://triodeofficial.com)**
+  and its contributors: the app this is built on, nearly all of it. Its original README is kept in
+  [docs/UPSTREAM_README.md](docs/UPSTREAM_README.md).
+  [Support rbxport](https://www.paypal.com/donate/?hosted_button_id=H6GGU8PHP8CJE).
+- **[Rubber Band Library](https://breakfastquay.com/rubberband/)** by Particular Programs Ltd.:
+  time-stretching and pitch-shifting (GPL).
+- **Fonts:** [Bitcount Prop Single](https://fonts.google.com/specimen/Bitcount+Prop+Single),
+  [Bricolage Grotesque](https://fonts.google.com/specimen/Bricolage+Grotesque) and
+  [Martian Mono](https://fonts.google.com/specimen/Martian+Mono), under the SIL Open Font
+  License 1.1 (in [public/fonts](public/fonts)).
+- **This edition** (the set planner, drop cues, ZIP import, playback changes, design, icon and
+  graphics) by **møušn**.
 
-1. [Getting started](docs/development/getting-started.md): prerequisites, run modes, and library safety.
-2. [Architecture](docs/development/architecture.md): repository map, crate responsibilities, IPC, and edit flow.
-3. [Development conventions](docs/development/conventions.md): code style, performance, translation, and evidence rules.
-4. [Testing](docs/development/testing.md): checks, test setup, and what each result proves.
-5. [Contributing](CONTRIBUTING.md): issues, branches, implementation, validation, and review.
-6. [Debugging](docs/development/debugging.md): logs, diagnostics, environment variables, and cleanup.
-7. [Releases](docs/development/releases.md): versions, CI, packaging, and publication.
+## Licence and legal
 
-The [documentation index](docs/README.md) also links to user guides and detailed
-analysis, USB-format, and hardware references.
+rbxport_mø is free software: you can redistribute it and/or modify it under the terms of the
+**GNU General Public License, version 2 or (at your option) any later version**, as published by
+the Free Software Foundation. See [LICENSE](LICENSE) and [LICENSING.md](LICENSING.md).
 
-## Common commands
+- **Copyright.** rbxport © Chris Le and contributors. Changes in this edition © møušn, under the
+  same licence.
+- **Changes.** This is a modified version of rbxport. Every change is recorded, with its date, in
+  this repository's git history, on the [`_mo`](https://github.com/biscuit-pixel/rbxport_mo/tree/_mo) branch.
+- **Source.** The complete corresponding source of every release is in this repository, at the
+  tag the release was built from.
+- **No warranty.** It is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY;
+  without even the implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+  GNU General Public License for details.
+- **No endorsement.** rbxport_mø is not affiliated with, endorsed by or sponsored by Chris Le /
+  TRIODE, AlphaTheta Corporation or Pioneer DJ. The name rbxport is used only to say what this is
+  based on. rekordbox, CDJ, XDJ and PRO DJ LINK are trademarks of their respective owners.
+- **Forks of this fork** are welcome under the same licence. Please give yours its own name and
+  look, so nobody mistakes it for this edition or for rbxport.
 
-| Command | Purpose |
-| --- | --- |
-| `pnpm dev:web` | Browser UI with the mock backend. |
-| `pnpm dev` | Desktop app; can open your installed library. Read the safety guide first. |
-| `pnpm lint` | Frontend lint rules. |
-| `pnpm build` | TypeScript check and production frontend bundle. |
-| `pnpm test` | Vitest tests. |
-| `pnpm e2e` | Playwright browser tests against the mock backend. |
-| `RB_LITE_TEST=1 cargo test --workspace` | Rust tests with installed-library writes refused. |
-
-## License and trademarks
-
-rbxport is GPL-2.0-or-later. See [LICENSE](LICENSE) and
-[Licensing](LICENSING.md) for bundled components and distribution terms.
-Third-party product names belong to their respective owners. rbxport is an
-independent project and is not affiliated with, endorsed by, or sponsored by
-their owners.
-
-## Disclaimer
-
-rbxport is provided "as is", without warranty to the extent permitted by
-applicable law. Use it at your own risk and keep backups of your music library
-and USB drives. Unless required by
-applicable law or agreed to in writing, the authors and contributors are not
-liable for damages arising from using or being unable to use rbxport,
-including lost or corrupted data, equipment damage, or financial losses.
-See [LICENSE](LICENSE) for the full warranty and liability terms.
-
-rbxport is an independent project and is not affiliated with, endorsed by,
-or sponsored by AlphaTheta or Pioneer DJ. References to rekordbox,
-PRO DJ LINK, and other products describe compatibility only. All trademarks
-and product names belong to their respective owners.
-
-## Special thanks
-
-evanpurkhiser, Maddix, Morgan Page, nichi, profbx, Sean Tyas, shiz, syl, trancejesus, xorbxbx, and
-AlphaTheta.
+<p align="center"><br>
+  <a href="https://github.com/biscuit-pixel"><img src="docs/mo/mousn.svg" alt="made by møušn" height="44"></a>
+</p>

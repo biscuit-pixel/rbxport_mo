@@ -108,7 +108,7 @@ export function StatusBar({
           onOpenLog();
         } : undefined}
       >
-        rbxport
+        rbxport_mø
         {version === null ? null : <> <span className={styles.version}>{version}</span></>}
       </span>
       {readOnly ? (
