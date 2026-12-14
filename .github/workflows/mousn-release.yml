@@ -6,6 +6,12 @@ name: møušn release
 # Gatekeeper warn on first launch (see the release notes it writes).
 on:
   workflow_dispatch:
+    inputs:
+      platforms:
+        description: Which installers to build
+        type: choice
+        default: both
+        options: [both, windows, macos]
   push:
     tags: ["mousn-v*"]
 
@@ -17,17 +23,32 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.pick.outputs.matrix }}
+    steps:
+      - id: pick
+        shell: bash
+        env:
+          PLATFORMS: ${{ inputs.platforms || 'both' }}
+        run: |
+          windows='{"host":"windows-latest","target":"x86_64-pc-windows-msvc","bundles":"nsis"}'
+          # The Intel Mac pool: Apple-silicon runners are often out of
+          # capacity. It still builds a universal app (Intel + Apple silicon).
+          macos='{"host":"macos-15-intel","target":"universal-apple-darwin","bundles":"dmg"}'
+          case "$PLATFORMS" in
+            windows) list="$windows" ;;
+            macos) list="$macos" ;;
+            *) list="$windows,$macos" ;;
+          esac
+          echo "matrix={\"include\":[$list]}" >> "$GITHUB_OUTPUT"
+
   build:
+    needs: plan
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - host: windows-latest
-            target: x86_64-pc-windows-msvc
-            bundles: nsis
-          - host: macos-latest
-            target: universal-apple-darwin
-            bundles: dmg
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
     runs-on: ${{ matrix.host }}
     env:
       CARGO_TERM_COLOR: always
