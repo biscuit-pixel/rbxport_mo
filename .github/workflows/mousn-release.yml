@@ -79,6 +79,18 @@ jobs:
         with:
           targets: ${{ matrix.target == 'universal-apple-darwin' && 'aarch64-apple-darwin,x86_64-apple-darwin' || matrix.target }}
 
+      # rust-toolchain.toml pins the compiler, so the targets go on that
+      # pinned toolchain too, not only on stable.
+      - name: Targets for the pinned toolchain
+        shell: bash
+        run: |
+          if [ "${{ matrix.target }}" = "universal-apple-darwin" ]; then
+            rustup target add aarch64-apple-darwin x86_64-apple-darwin
+          else
+            rustup target add "${{ matrix.target }}"
+          fi
+          rustup show
+
       - uses: Swatinem/rust-cache@v2
         with:
           key: mousn-${{ matrix.target }}
